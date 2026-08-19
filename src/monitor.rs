@@ -1,6 +1,6 @@
 //! 屏幕工作区查询。
-use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 
 pub const SPI_GETWORKAREA: u32 = 0x0030;
 

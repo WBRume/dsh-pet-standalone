@@ -3,17 +3,17 @@
 
 use std::ffi::c_void;
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND, LRESULT, LPARAM, POINT, RECT, SIZE, WPARAM},
+    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
     Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
-        DeleteDC, DeleteObject, DIB_RGB_COLORS, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
+        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
     },
     UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowRect,
         IsWindowVisible, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-        UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, MSG, SW_HIDE, SW_SHOW, SHOW_WINDOW_CMD,
-        WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, HWND_TOPMOST, HWND_NOTOPMOST,
+        UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, MSG,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WNDCLASSEXW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     },
 };
 
@@ -133,6 +133,9 @@ impl PetWindow {
         if width < 1 || height < 1 {
             return;
         }
+        if self.bmp != 0 && !self.bits.is_null() && self.width == width && self.height == height {
+            return;
+        }
         if self.bmp != 0 {
             unsafe {
                 SelectObject(self.hdc as _, self.old_bmp as _);
@@ -227,13 +230,7 @@ impl PetWindow {
         let stride = dw * 4;
         unsafe {
             let dst = std::slice::from_raw_parts_mut(self.bits, stride * dh);
-            scale_bgra(src, sw, sh, dst, dw, dh, stride, mirror);
-            for y in 0..dh {
-                let row = y * stride;
-                for x in 0..dw {
-                    self.alpha[y * dw + x] = dst[row + x * 4 + 3];
-                }
-            }
+            scale_bgra(src, sw, sh, dst, &mut self.alpha, dw, dh, stride, mirror);
         }
         let size = SIZE {
             cx: self.width,
@@ -299,6 +296,7 @@ fn scale_bgra(
     sw: usize,
     sh: usize,
     dst: &mut [u8],
+    alpha: &mut [u8],
     dw: usize,
     dh: usize,
     dst_stride: usize,
@@ -320,6 +318,7 @@ fn scale_bgra(
             dst[d + 1] = src[s + 1];
             dst[d + 2] = src[s + 2];
             dst[d + 3] = src[s + 3];
+            alpha[y * dw + x] = src[s + 3];
         }
     }
 }

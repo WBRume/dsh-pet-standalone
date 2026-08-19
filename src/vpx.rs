@@ -110,7 +110,8 @@ impl Decoder {
             w: 640,
             h: 360,
         };
-        let err = unsafe { vpx_codec_dec_init_ver(&mut ctx, iface, &cfg, 0, VPX_DECODER_ABI_VERSION) };
+        let err =
+            unsafe { vpx_codec_dec_init_ver(&mut ctx, iface, &cfg, 0, VPX_DECODER_ABI_VERSION) };
         if err != VPX_CODEC_OK {
             return None;
         }

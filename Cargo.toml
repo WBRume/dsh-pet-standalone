@@ -1,15 +1,15 @@
 [package]
 name = "dsh-pet"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "dsh-pet 独立桌宠（Windows 原生 Win32 实现，单 exe）"
+description = "dsh-pet 独立桌宠（Tauri 外壳 + Windows 原生透明动画窗口）"
 
 [[bin]]
 name = "dsh-pet"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
@@ -29,6 +29,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_LibraryLoader",
     "Win32_Storage_FileSystem",
 ] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri = { version = "2.11.5", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+tungstenite = "0.30.0"
+ureq = { version = "2.12.1", features = ["json"] }
 
 [build-dependencies]
+tauri-build = { version = "2.6.3", features = [] }

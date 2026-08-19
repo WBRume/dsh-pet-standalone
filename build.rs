@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
+    tauri_build::build();
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let videos = manifest.join("assets").join("videos");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -45,5 +46,8 @@ fn main() {
     fs::write(out_dir.join("assets_gen.rs"), code).unwrap();
 
     println!("cargo:rerun-if-changed=assets/videos");
-    println!("cargo:rustc-link-search=native={}", manifest.join("vendor_libvpx/x64/Release").display());
+    println!(
+        "cargo:rustc-link-search=native={}",
+        manifest.join("vendor_libvpx/x64/Release").display()
+    );
 }

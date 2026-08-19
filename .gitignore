@@ -9,3 +9,11 @@
 
 # 运行时/构建日志
 *.log
+
+# Tauri 构建时生成的权限 schema
+/gen/
+
+# IDE
+/.idea/
+# Tauri 前端素材拷贝
+/ui/assets/videos/

@@ -20,7 +20,12 @@ pub struct ClipDecoder {
 impl ClipDecoder {
     pub fn new(webm: Rc<WebM>) -> Option<ClipDecoder> {
         let color_dec = vpx::Decoder::new(4)?;
-        let alpha_dec = webm.frames.iter().any(|f| f.alpha.is_some()).then(|| vpx::Decoder::new(2)).flatten();
+        let alpha_dec = webm
+            .frames
+            .iter()
+            .any(|f| f.alpha.is_some())
+            .then(|| vpx::Decoder::new(2))
+            .flatten();
         // 预计算 YUV->RGB 有限范围 BT.601 亮度系数
         let mut ytab = [0i32; 256];
         for i in 0..256usize {
@@ -69,29 +74,66 @@ impl ClipDecoder {
     /// 解码并返回当前帧 BGRA（premultiplied alpha），推进到下一帧。
     /// 返回 None 表示播完。
     pub fn next_frame(&mut self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        self.next_frame_into(&mut out).then_some(out)
+    }
+
+    /// 解码当前帧到复用缓冲区，推进到下一帧。
+    pub fn next_frame_into(&mut self, out: &mut Vec<u8>) -> bool {
         if self.cur >= self.webm.frames.len() {
-            return None;
+            return false;
         }
-        let f = self.webm.frames[self.cur].clone();
+        let f = &self.webm.frames[self.cur];
         self.cur += 1;
-        let color = self.color_dec.decode(&f.video)?;
+        let Some(color) = self.color_dec.decode(&f.video) else {
+            return false;
+        };
         let alpha = match &f.alpha {
             Some(a) => {
-                let ad = self.alpha_dec.as_mut()?;
+                let Some(ad) = self.alpha_dec.as_mut() else {
+                    return false;
+                };
                 ad.decode(a)
             }
             None => None,
         };
-        Some(compose(color, alpha, &self.ytab))
+        compose_into(color, alpha, &self.ytab, out);
+        true
+    }
+
+    /// 仅解码依赖帧、不做 BGRA 合成。用于播放落后时追赶时间轴。
+    pub fn discard_next_frame(&mut self) -> bool {
+        if self.cur >= self.webm.frames.len() {
+            return false;
+        }
+        let f = &self.webm.frames[self.cur];
+        self.cur += 1;
+        if self.color_dec.decode(&f.video).is_none() {
+            return false;
+        }
+        if let Some(a) = &f.alpha {
+            let Some(ad) = self.alpha_dec.as_mut() else {
+                return false;
+            };
+            if ad.decode(a).is_none() {
+                return false;
+            }
+        }
+        true
     }
 }
 
 /// 合成 I420 主色 + 可选 alpha（灰度 I420 的 Y 平面）→ BGRA premultiplied。
-fn compose(color: &vpx_image_t, alpha: Option<&vpx_image_t>, ytab: &[i32; 256]) -> Vec<u8> {
+fn compose_into(
+    color: &vpx_image_t,
+    alpha: Option<&vpx_image_t>,
+    ytab: &[i32; 256],
+    out: &mut Vec<u8>,
+) {
     // libvpx 输出的 w/h 是存储对齐尺寸，d_w/d_h 才是实际像素尺寸
     let w = color.d_w as usize;
     let h = color.d_h as usize;
-    let mut out = vec![0u8; w * h * 4];
+    out.resize(w * h * 4, 0);
 
     let yp = color.planes[VPX_PLANE_Y];
     let up = color.planes[VPX_PLANE_U];
@@ -107,7 +149,10 @@ fn compose(color: &vpx_image_t, alpha: Option<&vpx_image_t>, ytab: &[i32; 256]) 
             if a.planes[VPX_PLANE_ALPHA].is_null() {
                 (a.planes[VPX_PLANE_Y], a.stride[VPX_PLANE_Y] as usize)
             } else {
-                (a.planes[VPX_PLANE_ALPHA], a.stride[VPX_PLANE_ALPHA] as usize)
+                (
+                    a.planes[VPX_PLANE_ALPHA],
+                    a.stride[VPX_PLANE_ALPHA] as usize,
+                )
             }
         }
         None => (std::ptr::null(), 0),
@@ -126,7 +171,10 @@ fn compose(color: &vpx_image_t, alpha: Option<&vpx_image_t>, ytab: &[i32; 256]) 
             let v = unsafe { *vp.add(v_row + (x >> csx)) } as usize;
             let base = ytab[yv];
             let r = (base + ((409 * (v as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
-            let g = (base - ((100 * (u as i32 - 128) + 128) >> 8) - ((208 * (v as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
+            let g = (base
+                - ((100 * (u as i32 - 128) + 128) >> 8)
+                - ((208 * (v as i32 - 128) + 128) >> 8))
+                .clamp(0, 255) as u8;
             let b = (base + ((516 * (u as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
             let mut a = 255u8;
             if has_alpha {
@@ -140,5 +188,4 @@ fn compose(color: &vpx_image_t, alpha: Option<&vpx_image_t>, ytab: &[i32; 256]) 
             out[o + 3] = a;
         }
     }
-    out
 }

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>dsh-pet 设置</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="rail">
+      <div class="brand-mark" aria-hidden="true"><span></span><span></span></div>
+      <div>
+        <p class="eyebrow">DSH COMPANION</p>
+        <h1>dsh-pet</h1>
+        <p class="rail-copy">让每一只桌宠，跟上正在发生的任务。</p>
+      </div>
+      <div class="connection-summary" aria-live="polite">
+        <span id="status-dot" class="status-dot"></span>
+        <div>
+          <strong id="status-label">正在连接</strong>
+          <small id="status-detail">等待 DSH 事件流</small>
+        </div>
+      </div>
+      <p class="rail-foot">设置会保存在本机，不会上传会话内容。</p>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">桌宠设置</p>
+          <h2>监听与动作</h2>
+        </div>
+        <div class="top-actions">
+          <span id="save-state" role="status"></span>
+          <button id="save-button" class="primary" type="button">保存设置</button>
+        </div>
+      </header>
+
+      <section class="section reveal delay-1" aria-labelledby="connection-title">
+        <div class="section-heading">
+          <div><span class="section-index">01</span><h3 id="connection-title">DSH 连接</h3></div>
+          <p>连接本机 Web 服务，同时监听 mux 与 host 两条事件流。</p>
+        </div>
+        <div class="field-row connection-row">
+          <label for="address">监听地址与端口</label>
+          <div class="inline-control">
+            <input id="address" autocomplete="off" spellcheck="false" value="127.0.0.1:3080">
+            <button id="refresh-button" class="secondary" type="button">测试并刷新会话</button>
+          </div>
+          <small id="connection-feedback">格式：host:port</small>
+        </div>
+      </section>
+
+      <section class="section reveal delay-2" aria-labelledby="sessions-title">
+        <div class="section-heading">
+          <div><span class="section-index">02</span><h3 id="sessions-title">桌宠与会话</h3></div>
+          <p>每只桌宠可绑定不同会话；“自动”会选择当前目录最近活跃的会话。</p>
+        </div>
+        <div id="pet-bindings" class="binding-list" aria-live="polite"></div>
+      </section>
+
+      <section class="section reveal delay-3" aria-labelledby="mapping-title">
+        <div class="section-heading">
+          <div><span class="section-index">03</span><h3 id="mapping-title">事件与动画</h3></div>
+          <p>只保留关键状态事件，避免 token 输出和工具调用造成频繁打断。</p>
+        </div>
+        <div id="mapping-list" class="mapping-list"></div>
+      </section>
+
+      <section class="section reveal delay-4" aria-labelledby="random-title">
+        <div class="section-heading">
+          <div><span class="section-index">04</span><h3 id="random-title">随机动作</h3></div>
+          <p>特殊随机动作在这个时间窗内触发，其余时间保持待机、转向与移动。</p>
+        </div>
+        <div class="interval-grid">
+          <label>最短间隔（秒）<input id="random-min" type="number" min="5" max="86400"></label>
+          <span class="interval-rule" aria-hidden="true"></span>
+          <label>最长间隔（秒）<input id="random-max" type="number" min="5" max="86400"></label>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
