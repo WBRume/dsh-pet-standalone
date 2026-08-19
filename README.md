@@ -57,6 +57,61 @@ build_libvpx.cmd   rem configure（禁用 vp8/encoder，仅 VP9 解码器）
 
 产物：`vendor_libvpx/x64/Release/vpxmd.lib`（~7.6MB，链接后 dead-code 消除）。
 
+## 构建 Tauri（设置 / 气泡 / 安装包）
+
+本程序本体是 **Tauri 2** 应用：设置页与任务气泡由 WebView2 承载，透明桌宠仍使用原生
+Win32 窗口渲染。`tauri.conf.json` 的 `frontendDist` 直接指向 `ui/`，其中是静态
+HTML/CSS/JavaScript，因此不需要安装 Node.js，也没有单独的前端构建步骤。
+
+构建前需要确认：
+
+- 已安装 Rust stable 的 MSVC 工具链，以及 Visual Studio 的“使用 C++ 的桌面开发”组件
+- 已按上一节生成 `vendor_libvpx/x64/Release/vpxmd.lib`
+- 开发和直接运行 exe 时，系统已安装 Microsoft Edge WebView2 Runtime
+
+### 构建可直接运行的 exe
+
+```sh
+cargo build --release --bin dsh-pet
+target/release/dsh-pet.exe
+```
+
+该命令会把 `ui/` 和动画素材一起嵌入 `dsh-pet.exe`，但不会生成安装包。启动时需要直接
+打开设置页时，可以执行：
+
+```sh
+target/release/dsh-pet.exe --settings
+```
+
+### 开发调试
+
+首次使用先安装与项目匹配的 Tauri 2 CLI：
+
+```sh
+cargo install tauri-cli --version "^2.0.0" --locked
+cargo tauri dev
+```
+
+本项目没有独立前端开发服务器。Tauri CLI 会根据 `frontendDist` 为 `ui/` 启动内置开发
+服务器，并在静态页面发生变化时进行简单热刷新。
+
+### 构建 NSIS 安装包
+
+```sh
+cargo install tauri-cli --version "^2.0.0" --locked
+cargo tauri build
+```
+
+`tauri.conf.json` 已将打包目标限定为 NSIS，64 位 Windows 的默认产物为：
+
+```text
+target/release/bundle/nsis/dsh-pet_<version>_x64-setup.exe
+```
+
+安装包使用 `downloadBootstrapper` 模式：目标电脑缺少 WebView2 时会静默下载安装，因此该
+场景需要能够访问网络。直接关闭设置窗口不会退出桌宠，请使用桌宠右键菜单或系统托盘中的
+“退出”。修改 `ui/` 后，开发模式会刷新页面；Release exe 和安装包则需要重新构建。
+
 ## 目录结构
 
 ```
