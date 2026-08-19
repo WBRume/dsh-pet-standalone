@@ -3,6 +3,9 @@ const params = new URLSearchParams(location.search)
 const petId = Number(params.get('pet'))
 let dismissTimer
 let payload
+let currentQuestionIndex = 0
+let activeRequestKey = ''
+const savedAnswers = new Map()
 
 const eventNames = {
   task_started: '认真开工中',
@@ -15,7 +18,7 @@ const eventNames = {
 
 const byId = id => document.getElementById(id)
 
-function choiceInput(question, option, index) {
+function choiceInput(question, option, index, answer) {
   const label = document.createElement('label')
   label.className = 'choice'
   const input = document.createElement('input')
@@ -23,6 +26,7 @@ function choiceInput(question, option, index) {
   input.name = `question-${question.id}`
   input.value = option.label
   input.id = `q-${question.id}-${index}`
+  input.checked = answer.selected.includes(option.label)
   const text = document.createElement('span')
   text.textContent = option.label
   if (option.description) {
@@ -34,43 +38,141 @@ function choiceInput(question, option, index) {
   return label
 }
 
-function renderQuestion(question) {
+function renderQuestion(question, answer) {
   const fieldset = document.createElement('fieldset')
-  fieldset.className = 'question'
+  fieldset.className = 'question question-enter'
   fieldset.dataset.questionId = question.id
   fieldset.dataset.multi = String(question.multi_select)
-  fieldset.style.border = '0'
-  fieldset.style.margin = '0'
-  fieldset.style.paddingInline = '0'
+
+  if (question.header) {
+    const header = document.createElement('p')
+    header.className = 'question-header'
+    header.textContent = question.header
+    fieldset.append(header)
+  }
+
   const legend = document.createElement('legend')
-  legend.textContent = question.header ? `${question.header} · ${question.question}` : question.question
+  legend.textContent = question.question
   fieldset.append(legend)
-  question.options.forEach((item, index) => fieldset.append(choiceInput(question, item, index)))
+
+  if (question.detail) {
+    const detail = document.createElement('p')
+    detail.className = 'question-detail'
+    detail.textContent = question.detail
+    fieldset.append(detail)
+  }
+
+  question.options.forEach((item, index) => {
+    fieldset.append(choiceInput(question, item, index, answer))
+  })
+
   const custom = document.createElement('textarea')
   custom.placeholder = question.options.length ? '或输入其他答案' : '输入你的回答'
   custom.dataset.custom = question.id
+  custom.value = answer.custom || ''
   if (!question.multi_select) {
     custom.addEventListener('input', () => {
-      if (custom.value.trim()) fieldset.querySelectorAll('input').forEach(input => { input.checked = false })
+      if (custom.value.trim()) {
+        fieldset.querySelectorAll('input').forEach(input => { input.checked = false })
+      }
     })
-    fieldset.addEventListener('change', () => { custom.value = '' })
+    fieldset.addEventListener('change', event => {
+      if (event.target instanceof HTMLInputElement) custom.value = ''
+    })
   }
   fieldset.append(custom)
   return fieldset
 }
 
-function collectAnswers() {
-  return [...document.querySelectorAll('.question')].map(fieldset => ({
+function emptyAnswer(question) {
+  return { id: question.id, selected: [], custom: null }
+}
+
+function currentAnswer() {
+  const question = payload.questions[currentQuestionIndex]
+  return savedAnswers.get(question.id) || emptyAnswer(question)
+}
+
+function readCurrentAnswer() {
+  const fieldset = byId('question-form').querySelector('.question')
+  return {
     id: fieldset.dataset.questionId,
     selected: [...fieldset.querySelectorAll('input:checked')].map(input => input.value),
     custom: fieldset.querySelector('textarea').value.trim() || null,
-  }))
+  }
 }
 
-async function submit(event) {
-  event.preventDefault()
-  const button = document.querySelector('.submit')
-  button.disabled = true
+function hasAnswer(answer) {
+  return answer.selected.length > 0 || Boolean(answer.custom)
+}
+
+function saveCurrentAnswer(required) {
+  const answer = readCurrentAnswer()
+  if (required && !hasAnswer(answer)) {
+    byId('feedback').textContent = '请选择或填写回答'
+    return false
+  }
+  if (hasAnswer(answer)) savedAnswers.set(answer.id, answer)
+  else savedAnswers.delete(answer.id)
+  byId('feedback').textContent = ''
+  return true
+}
+
+function actionButton(label, kind, onClick) {
+  const button = document.createElement('button')
+  button.className = `question-button ${kind}`
+  button.type = 'button'
+  button.textContent = label
+  button.addEventListener('click', onClick)
+  return button
+}
+
+function renderCurrentQuestion() {
+  const form = byId('question-form')
+  form.replaceChildren()
+  const question = payload.questions[currentQuestionIndex]
+
+  const progress = document.createElement('div')
+  progress.className = 'question-progress'
+  const progressText = document.createElement('span')
+  progressText.textContent = `问题 ${currentQuestionIndex + 1} / ${payload.questions.length}`
+  const progressTrack = document.createElement('i')
+  progressTrack.style.setProperty('--progress', `${((currentQuestionIndex + 1) / payload.questions.length) * 100}%`)
+  progress.append(progressText, progressTrack)
+
+  const questionArea = document.createElement('div')
+  questionArea.className = 'question-area'
+  questionArea.append(renderQuestion(question, currentAnswer()))
+
+  const actions = document.createElement('div')
+  actions.className = 'question-actions'
+  if (currentQuestionIndex > 0) {
+    actions.append(actionButton('上一题', 'secondary', () => {
+      saveCurrentAnswer(false)
+      currentQuestionIndex -= 1
+      renderCurrentQuestion()
+    }))
+  } else {
+    actions.append(document.createElement('span'))
+  }
+
+  const isLast = currentQuestionIndex === payload.questions.length - 1
+  actions.append(actionButton(isLast ? '提交回答' : '下一题', 'primary', async () => {
+    if (!saveCurrentAnswer(true)) return
+    if (!isLast) {
+      currentQuestionIndex += 1
+      renderCurrentQuestion()
+      return
+    }
+    await submitAnswers()
+  }))
+
+  form.append(progress, questionArea, actions)
+}
+
+async function submitAnswers() {
+  const buttons = [...document.querySelectorAll('.question-button')]
+  buttons.forEach(button => { button.disabled = true })
   byId('feedback').textContent = '正在提交…'
   try {
     await invoke('answer_question', {
@@ -78,14 +180,14 @@ async function submit(event) {
         address: payload.address,
         rpc_id: payload.rpc_id,
         session_id: payload.session_id,
-        answers: collectAnswers(),
+        answers: payload.questions.map(question => savedAnswers.get(question.id)),
       },
     })
     byId('feedback').textContent = ''
     await invoke('dismiss_bubble', { petId })
   } catch (error) {
     byId('feedback').textContent = String(error)
-    button.disabled = false
+    buttons.forEach(button => { button.disabled = false })
   }
 }
 
@@ -93,24 +195,28 @@ async function render() {
   clearTimeout(dismissTimer)
   payload = await invoke('get_bubble', { petId })
   if (!payload) return
+
+  const isQuestion = payload.questions.length > 0 && Boolean(payload.rpc_id)
+  const requestKey = isQuestion ? `${payload.session_id}:${payload.rpc_id}` : ''
+  if (requestKey !== activeRequestKey) {
+    activeRequestKey = requestKey
+    currentQuestionIndex = 0
+    savedAnswers.clear()
+  }
+
   document.documentElement.dataset.event = payload.event_key
   byId('event-kind').textContent = eventNames[payload.event_key] || '悄悄告诉你'
   byId('title').textContent = payload.title
   byId('body').textContent = payload.body
-  byId('body').hidden = !payload.body
+  byId('body').hidden = isQuestion || !payload.body
   byId('feedback').textContent = ''
+
   const form = byId('question-form')
   form.replaceChildren()
-  if (payload.questions.length && payload.rpc_id) {
-    payload.questions.forEach(question => form.append(renderQuestion(question)))
-    const button = document.createElement('button')
-    button.className = 'submit'
-    button.type = 'submit'
-    button.textContent = '提交回答'
-    form.append(button)
-    form.onsubmit = submit
+  form.onsubmit = event => event.preventDefault()
+  if (isQuestion) {
+    renderCurrentQuestion()
   } else {
-    form.onsubmit = null
     dismissTimer = setTimeout(() => invoke('dismiss_bubble', { petId }), 4600)
   }
 }

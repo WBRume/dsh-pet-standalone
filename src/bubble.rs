@@ -7,6 +7,11 @@ use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBu
 
 use crate::dsh::{DshAction, QuestionItem};
 
+const NOTICE_WIDTH: u32 = 300;
+const NOTICE_HEIGHT: u32 = 132;
+const QUESTION_WIDTH: u32 = 388;
+const QUESTION_HEIGHT: u32 = 300;
+
 #[derive(Clone, Debug, Serialize)]
 pub struct BubblePayload {
     pub pet_id: usize,
@@ -32,6 +37,12 @@ impl BubbleStore {
     fn get(&self, pet_id: usize) -> Option<BubblePayload> {
         self.0.lock().ok()?.get(&pet_id).cloned()
     }
+
+    fn remove(&self, pet_id: usize) {
+        if let Ok(mut values) = self.0.lock() {
+            values.remove(&pet_id);
+        }
+    }
 }
 
 #[tauri::command]
@@ -40,10 +51,15 @@ pub fn get_bubble(pet_id: usize, store: tauri::State<'_, BubbleStore>) -> Option
 }
 
 #[tauri::command]
-pub fn dismiss_bubble(pet_id: usize, handle: tauri::AppHandle) -> Result<(), String> {
+pub fn dismiss_bubble(
+    pet_id: usize,
+    handle: tauri::AppHandle,
+    store: tauri::State<'_, BubbleStore>,
+) -> Result<(), String> {
     if let Some(window) = handle.get_webview_window(&format!("bubble-{pet_id}")) {
         window.hide().map_err(|error| error.to_string())?;
     }
+    store.remove(pet_id);
     Ok(())
 }
 
@@ -56,8 +72,7 @@ pub fn show(
     action: &DshAction,
 ) -> Result<(), String> {
     let interactive = !action.questions.is_empty() && action.rpc_id.is_some();
-    let width = if interactive { 420 } else { 316 };
-    let height = if interactive { 340 } else { 142 };
+    let (width, height) = bubble_size(interactive);
     let payload = BubblePayload {
         pet_id,
         event_key: action.event_key.clone(),
@@ -95,15 +110,7 @@ pub fn show(
     window
         .set_size(PhysicalSize::new(width, height))
         .map_err(|error| error.to_string())?;
-    let pet_center = (pet_rect.0 + pet_rect.2) / 2;
-    let mut x = pet_center - width as i32 / 2;
-    let mut y = pet_rect.1 - height as i32 + 38;
-    if x < 8 {
-        x = 8;
-    }
-    if y < 8 {
-        y = pet_rect.1 + 24;
-    }
+    let (x, y) = bubble_position(pet_rect, width, height);
     window
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|error| error.to_string())?;
@@ -113,4 +120,60 @@ pub fn show(
     window.show().map_err(|error| error.to_string())?;
     let _ = window.eval("window.dispatchEvent(new Event('dsh-bubble-refresh'))");
     Ok(())
+}
+
+/// 桌宠移动时同步已有气泡的位置；隐藏或已销毁的气泡不处理。
+pub fn follow(
+    handle: &tauri::AppHandle,
+    store: &BubbleStore,
+    pet_id: usize,
+    pet_rect: (i32, i32, i32, i32),
+) -> Result<(), String> {
+    let Some(payload) = store.get(pet_id) else {
+        return Ok(());
+    };
+    let Some(window) = handle.get_webview_window(&format!("bubble-{pet_id}")) else {
+        return Ok(());
+    };
+    if !window.is_visible().map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let interactive = !payload.questions.is_empty() && payload.rpc_id.is_some();
+    let (width, height) = bubble_size(interactive);
+    let (x, y) = bubble_position(pet_rect, width, height);
+    window
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(|error| error.to_string())
+}
+
+fn bubble_size(interactive: bool) -> (u32, u32) {
+    if interactive {
+        (QUESTION_WIDTH, QUESTION_HEIGHT)
+    } else {
+        (NOTICE_WIDTH, NOTICE_HEIGHT)
+    }
+}
+
+fn bubble_position(pet_rect: (i32, i32, i32, i32), width: u32, height: u32) -> (i32, i32) {
+    let pet_center = (pet_rect.0 + pet_rect.2) / 2;
+    let x = (pet_center - width as i32 / 2).max(8);
+    let above = pet_rect.1 - height as i32 + 18;
+    let y = if above < 8 { pet_rect.1 + 20 } else { above };
+    (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bubble_position;
+
+    #[test]
+    fn bubble_position_tracks_pet_center() {
+        assert_eq!(bubble_position((400, 500, 600, 800), 300, 132), (350, 386));
+        assert_eq!(bubble_position((430, 520, 630, 820), 300, 132), (380, 406));
+    }
+
+    #[test]
+    fn bubble_position_moves_below_pet_when_top_space_is_insufficient() {
+        assert_eq!(bubble_position((20, 40, 120, 300), 300, 132), (8, 60));
+    }
 }

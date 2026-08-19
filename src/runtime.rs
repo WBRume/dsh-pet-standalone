@@ -53,6 +53,7 @@ pub struct SharedBridge {
     tx: Sender<AppCommand>,
     wake_hwnd: Arc<AtomicIsize>,
     generation: Arc<AtomicU64>,
+    session_refresh_epoch: Arc<AtomicU64>,
     status: Arc<Mutex<DshStatus>>,
 }
 
@@ -62,6 +63,7 @@ impl SharedBridge {
             tx,
             wake_hwnd: Arc::new(AtomicIsize::new(0)),
             generation: Arc::new(AtomicU64::new(0)),
+            session_refresh_epoch: Arc::new(AtomicU64::new(0)),
             status: Arc::new(Mutex::new(DshStatus::default())),
         }
     }
@@ -87,6 +89,15 @@ impl SharedBridge {
 
     pub fn is_current(&self, generation: u64) -> bool {
         self.generation() == generation
+    }
+
+    /// 通知会话列表线程跳过当前等待，立即重新拉取。
+    pub fn request_session_refresh(&self) {
+        self.session_refresh_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn session_refresh_epoch(&self) -> u64 {
+        self.session_refresh_epoch.load(Ordering::Acquire)
     }
 
     pub fn status(&self) -> DshStatus {

@@ -5,8 +5,9 @@ use std::ffi::c_void;
 use windows_sys::Win32::{
     Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
     Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
-        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+        CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DeleteDC, DeleteObject, SelectObject,
+        SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        BLENDFUNCTION, DIB_RGB_COLORS,
     },
     UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowRect,
@@ -57,6 +58,7 @@ pub struct PetWindow {
     pub height: i32,
     bits: *mut u8,
     pub alpha: Vec<u8>,
+    content_bounds: (i32, i32, i32, i32),
 }
 
 pub const FRAME_TIMER: usize = 1;
@@ -123,6 +125,7 @@ impl PetWindow {
             height: 1,
             bits: std::ptr::null_mut(),
             alpha: Vec::new(),
+            content_bounds: (0, 0, 1, 1),
         };
         pet.resize(1, 1);
         Some(pet)
@@ -172,6 +175,8 @@ impl PetWindow {
         self.width = width;
         self.height = height;
         self.alpha = vec![0u8; (width * height) as usize];
+        // DIB 尺寸改变后，即使下一帧边界数值恰好相同，也需要重新设置窗口区域。
+        self.content_bounds = (-1, -1, -1, -1);
     }
 
     pub fn show(&self) {
@@ -220,6 +225,17 @@ impl PetWindow {
         (r.left, r.top, r.right, r.bottom)
     }
 
+    /// 当前帧有效内容在屏幕中的范围，用于气泡贴附。
+    pub fn get_content_rect(&self) -> (i32, i32, i32, i32) {
+        let (left, top, _, _) = self.get_rect();
+        (
+            left + self.content_bounds.0,
+            top + self.content_bounds.1,
+            left + self.content_bounds.2,
+            top + self.content_bounds.3,
+        )
+    }
+
     /// 渲染：把 src（sw×sh BGRA）缩放到窗口并 UpdateLayeredWindow。
     pub fn present(&mut self, src: &[u8], sw: usize, sh: usize, mirror: bool) {
         let dw = self.width as usize;
@@ -228,10 +244,22 @@ impl PetWindow {
             return;
         }
         let stride = dw * 4;
-        unsafe {
+        let visible_bounds = unsafe {
             let dst = std::slice::from_raw_parts_mut(self.bits, stride * dh);
-            scale_bgra(src, sw, sh, dst, &mut self.alpha, dw, dh, stride, mirror);
-        }
+            scale_bgra(
+                src,
+                sw,
+                sh,
+                dst,
+                &mut self.alpha,
+                dw,
+                dh,
+                stride,
+                mirror,
+                32,
+            )
+        };
+        self.update_content_region(visible_bounds);
         let size = SIZE {
             cx: self.width,
             cy: self.height,
@@ -267,6 +295,32 @@ impl PetWindow {
         self.alpha[(y * self.width + x) as usize] >= 128
     }
 
+    fn update_content_region(&mut self, visible_bounds: Option<(usize, usize, usize, usize)>) {
+        const REGION_PADDING: i32 = 4;
+
+        let Some(bounds) = padded_bounds(
+            visible_bounds,
+            self.width as usize,
+            self.height as usize,
+            REGION_PADDING,
+        ) else {
+            return;
+        };
+        if bounds == self.content_bounds {
+            return;
+        }
+        let region = unsafe { CreateRectRgn(bounds.0, bounds.1, bounds.2, bounds.3) };
+        if region.is_null() {
+            return;
+        }
+        if unsafe { SetWindowRgn(self.hwnd, region, 0) } == 0 {
+            unsafe { DeleteObject(region as _) };
+            return;
+        }
+        // SetWindowRgn 成功后由系统接管 region。
+        self.content_bounds = bounds;
+    }
+
     pub fn start_frame_timer(&self, interval_ms: u32) {
         unsafe { SetTimer(self.hwnd, FRAME_TIMER, interval_ms, None) };
     }
@@ -290,6 +344,46 @@ impl Drop for PetWindow {
     }
 }
 
+fn padded_bounds(
+    bounds: Option<(usize, usize, usize, usize)>,
+    width: usize,
+    height: usize,
+    padding: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let (left, top, right, bottom) = bounds?;
+    if left >= right || top >= bottom {
+        return None;
+    }
+    Some((
+        (left as i32 - padding).max(0),
+        (top as i32 - padding).max(0),
+        (right as i32 + padding).min(width as i32),
+        (bottom as i32 + padding).min(height as i32),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::padded_bounds;
+
+    #[test]
+    fn padded_bounds_adds_padding_and_clamps_to_canvas() {
+        assert_eq!(
+            padded_bounds(Some((3, 2, 6, 5)), 8, 6, 1),
+            Some((2, 1, 7, 6))
+        );
+    }
+
+    #[test]
+    fn padded_bounds_rejects_empty_or_invalid_bounds() {
+        assert_eq!(padded_bounds(None, 8, 6, 1), None);
+        assert_eq!(padded_bounds(Some((3, 3, 2, 4)), 8, 6, 1), None);
+    }
+}
+
 /// BGRA 缩放 + 水平镜像。
 fn scale_bgra(
     src: &[u8],
@@ -301,7 +395,12 @@ fn scale_bgra(
     dh: usize,
     dst_stride: usize,
     mirror: bool,
-) {
+    alpha_threshold: u8,
+) -> Option<(usize, usize, usize, usize)> {
+    let mut left = dw;
+    let mut top = dh;
+    let mut right = 0usize;
+    let mut bottom = 0usize;
     for y in 0..dh {
         let sy = (y as u64 * sh as u64 / dh as u64) as usize;
         let srow = sy * sw * 4;
@@ -318,9 +417,17 @@ fn scale_bgra(
             dst[d + 1] = src[s + 1];
             dst[d + 2] = src[s + 2];
             dst[d + 3] = src[s + 3];
-            alpha[y * dw + x] = src[s + 3];
+            let pixel_alpha = src[s + 3];
+            alpha[y * dw + x] = pixel_alpha;
+            if pixel_alpha >= alpha_threshold {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+            }
         }
     }
+    (left < right && top < bottom).then_some((left, top, right, bottom))
 }
 
 /// 消息循环。

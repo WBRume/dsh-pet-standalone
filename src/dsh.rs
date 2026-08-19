@@ -195,6 +195,7 @@ pub fn start_listener(address: String, bridge: SharedBridge) {
     thread::spawn(move || {
         let mut first_fetch = true;
         while session_bridge.is_current(generation) {
+            let refresh_epoch = session_bridge.session_refresh_epoch();
             match fetch_sessions(&session_address) {
                 Ok(sessions) => {
                     session_bridge.mark_sessions(generation, sessions.len());
@@ -209,9 +210,13 @@ pub fn start_listener(address: String, bridge: SharedBridge) {
                 Err(_) => {}
             }
             first_fetch = false;
-            for _ in 0..200 {
+            // 正常状态下每 5 秒校准一次；事件流发现新会话时最迟 100ms 内立即刷新。
+            for _ in 0..50 {
                 if !session_bridge.is_current(generation) {
                     return;
+                }
+                if session_bridge.session_refresh_epoch() != refresh_epoch {
+                    break;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
@@ -275,6 +280,9 @@ fn listen_once(
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
                 bridge.mark_event(generation, method);
+                if requests_session_refresh(&envelope) {
+                    bridge.request_session_refresh();
+                }
                 bridge.send(AppCommand::DshFrame {
                     generation,
                     stream,
@@ -286,6 +294,23 @@ fn listen_once(
         }
     }
     Ok(())
+}
+
+fn requests_session_refresh(envelope: &Value) -> bool {
+    let Some(payload) = envelope.get("payload") else {
+        return false;
+    };
+    let frame_type = payload
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match frame_type {
+        "session/subscribed" | "session/unsubscribed" | "question/requested" => true,
+        "session/event" => {
+            payload.pointer("/event/type").and_then(Value::as_str) == Some("turn/start")
+        }
+        value => value.starts_with("host/session") || value.starts_with("session/created"),
+    }
 }
 
 fn trace_frame(stream: &str, text: &str) {
@@ -508,6 +533,25 @@ mod tests {
         );
         assert!(validate_address("127.0.0.1").is_err());
         assert!(validate_address("https://example.test:3080").is_err());
+    }
+
+    #[test]
+    fn refreshes_sessions_for_lifecycle_frames_but_not_noisy_output() {
+        for frame in [
+            json!({"payload": {"type": "session/subscribed", "sessionId": "new"}}),
+            json!({"payload": {"type": "host/session-created", "sessionId": "new"}}),
+            json!({"payload": {"type": "question/requested", "sessionId": "new"}}),
+            json!({"payload": {"type": "session/event", "sessionId": "new", "event": {"type": "turn/start"}}}),
+        ] {
+            assert!(requests_session_refresh(&frame));
+        }
+        assert!(!requests_session_refresh(&json!({
+            "payload": {
+                "type": "session/event",
+                "sessionId": "new",
+                "event": {"type": "message/part-delta"}
+            }
+        })));
     }
 
     #[test]
