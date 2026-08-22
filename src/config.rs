@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -28,7 +28,7 @@ impl Default for PetConfig {
             rx: None,
             ry: None,
             facing: "left".to_string(),
-            scale: 0.72,
+            scale: crate::state::DEFAULT_SCALE,
             on_top: true,
             no_move: false,
             session_id: None,
@@ -106,6 +106,7 @@ impl Default for RandomActionConfig {
 pub struct Config {
     pub dir: PathBuf,
     pub pets: Vec<PetConfig>,
+    pub character: String,
     pub dsh: DshConfig,
     pub event_mappings: EventMappings,
     pub random_actions: RandomActionConfig,
@@ -116,6 +117,7 @@ pub struct Config {
 struct ConfigFile {
     version: u32,
     pets: Vec<PetConfig>,
+    character: String,
     dsh: DshConfig,
     event_mappings: EventMappings,
     random_actions: RandomActionConfig,
@@ -132,6 +134,7 @@ impl Default for ConfigFile {
         Self {
             version: CONFIG_VERSION,
             pets: vec![PetConfig::default()],
+            character: crate::state::DEFAULT_CHARACTER.to_string(),
             dsh: DshConfig::default(),
             event_mappings: EventMappings::default(),
             random_actions: RandomActionConfig::default(),
@@ -210,6 +213,7 @@ impl Config {
         let mut cfg = Self {
             dir,
             pets: file.pets,
+            character: file.character,
             dsh: file.dsh,
             event_mappings: file.event_mappings,
             random_actions: file.random_actions,
@@ -237,6 +241,9 @@ impl Config {
                 pet.session_id = None;
             }
         }
+        if self.character.trim().is_empty() {
+            self.character = crate::state::DEFAULT_CHARACTER.to_string();
+        }
         self.random_actions.min_seconds = self.random_actions.min_seconds.clamp(5, 86_400);
         self.random_actions.max_seconds = self.random_actions.max_seconds.clamp(5, 86_400);
         if self.random_actions.max_seconds < self.random_actions.min_seconds {
@@ -252,6 +259,7 @@ impl Config {
         let file = ConfigFile {
             version: CONFIG_VERSION,
             pets: self.pets.clone(),
+            character: self.character.clone(),
             dsh: self.dsh.clone(),
             event_mappings: self.event_mappings.clone(),
             random_actions: self.random_actions.clone(),

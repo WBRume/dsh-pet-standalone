@@ -5,14 +5,15 @@ use windows_sys::Win32::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     },
     UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, TrackPopupMenu, MF_SEPARATOR, MF_STRING,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, TrackPopupMenu, MF_CHECKED, MF_POPUP,
+        MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
     },
 };
 
 use crate::app::App;
 
-pub const WM_TRAY: u32 = 0x0400 + 100; // 需与 app.rs 一致
+/// 托盘回调消息号（WM_APP 区间），app.rs 的 WM_TRAY 分发引用此处。
+pub const WM_TRAY: u32 = WM_APP + 100;
 
 pub struct Tray {
     added: bool,
@@ -71,6 +72,36 @@ pub fn show_menu(app: &mut App) {
         AppendMenuW(menu, MF_STRING, 1002, wide("开机自启"));
         AppendMenuW(menu, MF_STRING, 1003, wide("生成新桌宠"));
         AppendMenuW(menu, MF_STRING, 1005, wide("设置…"));
+    }
+    // 切换角色子菜单
+    let chars = crate::role::list_characters();
+    if chars.len() > 1 {
+        let sub_role = unsafe { CreatePopupMenu() };
+        for (i, cid) in chars.iter().enumerate() {
+            let checked = app.current_character == *cid;
+            unsafe {
+                AppendMenuW(
+                    sub_role,
+                    if checked {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    },
+                    1100 + i,
+                    wide(cid),
+                )
+            };
+        }
+        unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING | MF_POPUP,
+                sub_role as usize,
+                wide("切换角色"),
+            )
+        };
+    }
+    unsafe {
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, 1004, wide("退出"));
     }
@@ -102,7 +133,14 @@ pub fn show_menu(app: &mut App) {
             }
         }
         1004 => app.quit_all(),
-        _ => {}
+        _ => {
+            if cmd >= 1100 && cmd < 1100 + 100 {
+                let i = (cmd - 1100) as usize;
+                if let Some(cid) = chars.get(i) {
+                    app.switch_character(cid);
+                }
+            }
+        }
     }
 }
 

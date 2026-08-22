@@ -1,4 +1,4 @@
-//! 桌宠应用：管理多只桌宠（窗口/状态机/交互）+ 托盘 + 菜单分发 + 开机自启。
+//! 桌宠应用：管理多只桌宠（窗口/状态机/交互）+ 角色切换 + 托盘 + 菜单分发 + 开机自启。
 #![allow(non_snake_case, dead_code)]
 
 use std::collections::{HashMap, HashSet};
@@ -8,27 +8,26 @@ use std::sync::mpsc::Receiver;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::WindowsAndMessaging::{
-        PostMessageW, PostQuitMessage, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP,
+        PostMessageW, PostQuitMessage, WM_CLOSE, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
     },
 };
 
 use crate::config::{Config, PetConfig};
 use crate::dsh::{DshAction, SessionSummary};
 use crate::pet::{self, Pet};
+use crate::role::{self, RoleAssets};
 use crate::runtime::{AppCommand, SharedBridge, WM_DSH_EVENT};
-use crate::state::Catalog;
-use crate::tray;
-use crate::webm::WebM;
+use crate::state;
+use crate::tray::{self, WM_TRAY};
 use crate::win32::{PetWindow, WindowCallback};
 
-pub const WM_TRAY: u32 = WM_APP + 100;
 const MAX_PENDING_AUTO_SESSIONS: usize = 8;
 const MAX_PENDING_AUTO_ACTIONS_PER_SESSION: usize = 16;
-
 pub struct App {
     pub pets: Vec<Pet>,
-    pub catalog: Rc<Catalog>,
-    pub anims: HashMap<String, Rc<WebM>>,
+    /// 当前角色素材集（所有宠物共享解码器源）。
+    pub role: Rc<RoleAssets>,
+    pub current_character: String,
     pub cfg: Config,
     pub quitting: bool,
     next_pet_id: usize,
@@ -53,20 +52,26 @@ impl App {
         commands: Receiver<AppCommand>,
         bubble_store: crate::bubble::BubbleStore,
     ) -> App {
-        // 共享素材：解析全部 webm（内存共享，各宠物独立解码器）
-        let catalog = Rc::new(Catalog::from_assets());
-        let mut anims: HashMap<String, Rc<WebM>> = HashMap::new();
-        for (name, start, len) in crate::assets::ANIMS {
-            let data = &crate::assets::ASSET_PAK[*start..*start + *len];
-            if let Some(wm) = crate::webm::WebM::parse(data) {
-                anims.insert(name.to_string(), Rc::new(wm));
-            }
-        }
-        let cfg = Config::load();
+        let mut cfg = Config::load();
+        // 加载配置中的角色（失败回退默认）
+        let character = cfg.character.clone();
+        let role = Rc::new(
+            role::load_role(&character)
+                .or_else(|| role::load_role(state::DEFAULT_CHARACTER))
+                .unwrap_or_else(|| RoleAssets {
+                    id: state::DEFAULT_CHARACTER.to_string(),
+                    videos: HashMap::new(),
+                    folder_files: HashMap::new(),
+                    manifest: None,
+                    names: Vec::new(),
+                }),
+        );
+        let current_character = role.id.clone();
+        cfg.character = current_character.clone();
         let mut app = App {
             pets: Vec::new(),
-            catalog,
-            anims,
+            role,
+            current_character,
             cfg,
             quitting: false,
             next_pet_id: 1,
@@ -94,14 +99,7 @@ impl App {
     /// 用已有配置创建宠物（按 id 追加）。
     fn spawn_pet_from_cfg(&mut self, id: usize, pc: &PetConfig) {
         if let Some(win) = PetWindow::create(self.instance, pc.on_top) {
-            let mut pet = Pet::new(
-                id,
-                win,
-                self.catalog.clone(),
-                &self.anims,
-                pc,
-                &self.cfg.random_actions,
-            );
+            let mut pet = Pet::new(id, win, &self.role, pc, &self.cfg.random_actions);
             pet.restore_position(pc);
             self.pets.push(pet);
             if self.next_pet_id <= id {
@@ -118,20 +116,35 @@ impl App {
     pub fn spawn_pet(&mut self) {
         let id = self.next_pet_id;
         self.next_pet_id += 1;
-        // 新宠物放在已有宠物附近错开
         let mut pc = PetConfig::default();
         if let Some(first) = self.pets.first() {
-            let (x, y, x2, _y2) = first.win.get_rect();
-            // 通过临时设置初始位置：往右下方错开 30px
             if let Some(p0) = self.cfg.pets.first() {
                 pc.rx = p0.rx.map(|v| v + 0.02);
                 pc.ry = p0.ry.map(|v| v + 0.02);
             }
-            let _ = (x, y, x2);
+            let _ = first;
         }
         self.spawn_pet_from_cfg(id, &pc);
         self.cfg.pets.push(pc);
         self.save_all_positions();
+    }
+
+    /// 切换角色：加载新角色素材，重建所有宠物。
+    pub fn switch_character(&mut self, id: &str) {
+        if id == self.current_character {
+            return;
+        }
+        let role = match role::load_role(id) {
+            Some(r) => Rc::new(r),
+            None => return,
+        };
+        self.current_character = id.to_string();
+        self.cfg.character = id.to_string();
+        self.cfg.save();
+        self.role = role;
+        for pet in &mut self.pets {
+            pet.apply_role(&self.role);
+        }
     }
 
     /// 退出当前宠物（最后一只则退出整个应用）。
@@ -218,7 +231,14 @@ impl App {
                 }
             }
             _ => {
-                if let Some(pet) = self.pets.iter_mut().find(|p| p.win.hwnd == hwnd) {
+                if cmd >= pet::MID_ROLE_BASE && cmd < pet::MID_ROLE_BASE + 100 {
+                    // 切换角色
+                    let chars = role::list_characters();
+                    let i = cmd - pet::MID_ROLE_BASE;
+                    if let Some(cid) = chars.get(i) {
+                        self.switch_character(cid);
+                    }
+                } else if let Some(pet) = self.pets.iter_mut().find(|p| p.win.hwnd == hwnd) {
                     pet.apply_command(cmd);
                 }
                 self.sync_bubble_to_pet(hwnd);
@@ -637,11 +657,9 @@ impl WindowCallback for App {
             }
             WM_TRAY => {
                 let msg2 = (lparam & 0xFFFF) as u32;
-                if msg2 == 0x0202 {
-                    // WM_LBUTTONDBLCLK
+                if msg2 == WM_LBUTTONDBLCLK {
                     self.toggle_all_visible();
-                } else if msg2 == 0x0203 {
-                    // WM_RBUTTONUP
+                } else if msg2 == WM_RBUTTONUP {
                     tray::show_menu(self);
                 }
                 Some(0)

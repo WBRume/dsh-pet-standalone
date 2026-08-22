@@ -25,6 +25,7 @@ pub struct SettingsPayload {
 #[tauri::command]
 pub fn get_settings() -> SettingsPayload {
     let cfg = Config::load();
+    let animations = animations_for_character(&cfg.character);
     SettingsPayload {
         address: cfg.dsh.address,
         pets: cfg
@@ -38,10 +39,7 @@ pub fn get_settings() -> SettingsPayload {
             .collect(),
         event_mappings: cfg.event_mappings,
         random_actions: cfg.random_actions,
-        animations: crate::assets::ANIMS
-            .iter()
-            .map(|(name, _, _)| name.to_string())
-            .collect(),
+        animations,
     }
 }
 
@@ -69,9 +67,9 @@ pub fn save_settings(
     {
         return Err("随机动作时间需满足 5 秒 ≤ 最短时间 ≤ 最长时间 ≤ 86400 秒".to_string());
     }
-    let known: std::collections::HashSet<&str> = crate::assets::ANIMS
-        .iter()
-        .map(|(name, _, _)| *name)
+    let cfg = Config::load();
+    let known: std::collections::HashSet<String> = animations_for_character(&cfg.character)
+        .into_iter()
         .collect();
     for (event, animation) in mapping_pairs(&update.event_mappings) {
         if !known.contains(animation) {
@@ -93,6 +91,19 @@ pub fn save_settings(
     };
     bridge.send(AppCommand::ApplySettings(normalized));
     Ok(())
+}
+
+fn animations_for_character(character: &str) -> Vec<String> {
+    let mut animations = crate::role::load_role(character)
+        .map(|role| role.names)
+        .unwrap_or_else(|| {
+            crate::assets::ANIMS
+                .iter()
+                .map(|(name, _, _)| name.to_string())
+                .collect()
+        });
+    animations.sort();
+    animations
 }
 
 #[tauri::command]

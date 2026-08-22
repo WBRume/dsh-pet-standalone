@@ -19,6 +19,8 @@ mod dsh;
 mod monitor;
 #[path = "../pet.rs"]
 mod pet;
+#[path = "../role.rs"]
+mod role;
 #[path = "../runtime.rs"]
 mod runtime;
 #[path = "../settings.rs"]

@@ -10,6 +10,7 @@ mod config;
 mod dsh;
 mod monitor;
 mod pet;
+mod role;
 mod runtime;
 mod settings;
 mod state;
