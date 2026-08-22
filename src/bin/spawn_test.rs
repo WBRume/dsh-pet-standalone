@@ -1,40 +1,55 @@
 //! 多桌宠生成验证：创建 App → spawn_pet → 检查窗口数量。
 #![allow(dead_code, non_snake_case)]
 
+#[path = "../app.rs"]
+mod app;
 #[path = "../assets.rs"]
 mod assets;
-#[path = "../state.rs"]
-mod state;
-#[path = "../webm.rs"]
-mod webm;
-#[path = "../vpx.rs"]
-mod vpx;
+#[path = "../autostart.rs"]
+mod autostart;
+#[path = "../bubble.rs"]
+mod bubble;
 #[path = "../clip.rs"]
 mod clip;
 #[path = "../config.rs"]
 mod config;
+#[path = "../dsh.rs"]
+mod dsh;
 #[path = "../monitor.rs"]
 mod monitor;
-#[path = "../autostart.rs"]
-mod autostart;
-#[path = "../win32.rs"]
-mod win32;
-#[path = "../tray.rs"]
-mod tray;
 #[path = "../pet.rs"]
 mod pet;
-#[path = "../app.rs"]
-mod app;
+#[path = "../runtime.rs"]
+mod runtime;
+#[path = "../settings.rs"]
+mod settings;
+#[path = "../state.rs"]
+mod state;
+#[path = "../tray.rs"]
+mod tray;
+#[path = "../vpx.rs"]
+mod vpx;
+#[path = "../webm.rs"]
+mod webm;
+#[path = "../win32.rs"]
+mod win32;
 
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{PeekMessageW, TranslateMessage, DispatchMessageW, PM_REMOVE, MSG};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+};
 
 static mut PET_WIN_COUNT: usize = 0;
 
-extern "system" fn enum_cb(hwnd: windows_sys::Win32::Foundation::HWND, _lp: windows_sys::Win32::Foundation::LPARAM) -> i32 {
+extern "system" fn enum_cb(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    _lp: windows_sys::Win32::Foundation::LPARAM,
+) -> i32 {
     let mut cls = [0u16; 256];
-    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, cls.as_mut_ptr(), 256) };
+    let n = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, cls.as_mut_ptr(), 256)
+    };
     let name = String::from_utf16_lossy(&cls[..n as usize]);
     if name == "dsh_pet_win" {
         unsafe { PET_WIN_COUNT += 1 };
@@ -71,22 +86,37 @@ fn main() {
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(-4isize as _);
     }
     state::init_random();
-    let instance = unsafe { GetModuleHandleW(std::ptr::null()) } as windows_sys::Win32::Foundation::HINSTANCE;
+    let instance =
+        unsafe { GetModuleHandleW(std::ptr::null()) } as windows_sys::Win32::Foundation::HINSTANCE;
 
-    let mut app = app::App::new(instance);
-    println!("初始宠物数: {}, 窗口数: {}", app.pets.len(), count_pet_windows());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let bridge = runtime::SharedBridge::new(tx);
+    let mut app = app::App::new(instance, None, bridge, rx, bubble::BubbleStore::default());
+    println!(
+        "初始宠物数: {}, 窗口数: {}",
+        app.pets.len(),
+        count_pet_windows()
+    );
 
     // 生成 2 只新宠物
     app.spawn_pet();
     app.spawn_pet();
     pump(300);
-    println!("生成 2 只后宠物数: {}, 窗口数: {}", app.pets.len(), count_pet_windows());
+    println!(
+        "生成 2 只后宠物数: {}, 窗口数: {}",
+        app.pets.len(),
+        count_pet_windows()
+    );
 
     // 删除第 2 只宠物，检查窗口是否消失
     let hwnd2 = app.pets[1].win.hwnd;
     app.quit_pet(hwnd2);
     pump(500); // 让消息循环处理 WM_CLOSE
-    println!("删除 pet[1] 后宠物数: {}, 窗口数: {}", app.pets.len(), count_pet_windows());
+    println!(
+        "删除 pet[1] 后宠物数: {}, 窗口数: {}",
+        app.pets.len(),
+        count_pet_windows()
+    );
 
     // 删除全部，检查窗口是否全消失
     while !app.pets.is_empty() {
@@ -94,7 +124,11 @@ fn main() {
         app.quit_pet(h);
     }
     pump(500);
-    println!("删除全部后宠物数: {}, 窗口数: {}", app.pets.len(), count_pet_windows());
+    println!(
+        "删除全部后宠物数: {}, 窗口数: {}",
+        app.pets.len(),
+        count_pet_windows()
+    );
 
     println!("\n=== 多桌宠删除测试完成 ===");
     std::process::exit(0);

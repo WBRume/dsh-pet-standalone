@@ -37,7 +37,10 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn from_assets() -> Catalog {
-        let names: Vec<String> = assets::ANIMS.iter().map(|(n, _, _)| n.to_string()).collect();
+        let names: Vec<String> = assets::ANIMS
+            .iter()
+            .map(|(n, _, _)| n.to_string())
+            .collect();
         let idle = "待机呼吸休闲".to_string();
         let turn = "东张西望".to_string();
         let moves = vec![

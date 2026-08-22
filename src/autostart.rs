@@ -4,8 +4,8 @@ use windows_sys::Win32::{
     System::{
         LibraryLoader::GetModuleFileNameW,
         Registry::{
-            RegOpenKeyExW, RegSetValueExW, RegDeleteValueW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
-            KEY_SET_VALUE, KEY_QUERY_VALUE, REG_SZ,
+            RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+            HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
         },
     },
 };
@@ -18,7 +18,10 @@ fn run_key_path() -> Vec<u16> {
 }
 
 fn value_name() -> Vec<u16> {
-    VALUE_NAME.encode_utf16().chain(std::iter::once(0)).collect()
+    VALUE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// 当前 exe 路径。
@@ -67,9 +70,8 @@ pub fn is_enabled() -> bool {
 pub fn enable() {
     let path = run_key_path();
     let mut key: HKEY = std::ptr::null_mut();
-    let status = unsafe {
-        RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key)
-    };
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
     if status != 0 {
         return;
     }
@@ -93,9 +95,8 @@ pub fn enable() {
 pub fn disable() {
     let path = run_key_path();
     let mut key: HKEY = std::ptr::null_mut();
-    let status = unsafe {
-        RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key)
-    };
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
     if status != 0 {
         return;
     }

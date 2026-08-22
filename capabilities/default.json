@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Settings and task bubble windows",
+  "windows": ["settings", "bubble-*"],
+  "permissions": ["core:default"]
+}

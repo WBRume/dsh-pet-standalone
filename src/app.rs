@@ -1,22 +1,29 @@
 //! 桌宠应用：管理多只桌宠（窗口/状态机/交互）+ 托盘 + 菜单分发 + 开机自启。
 #![allow(non_snake_case, dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 
 use windows_sys::Win32::{
-    Foundation::{HWND, LRESULT, LPARAM, WPARAM},
-    UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP},
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    UI::WindowsAndMessaging::{
+        PostMessageW, PostQuitMessage, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP,
+    },
 };
 
 use crate::config::{Config, PetConfig};
+use crate::dsh::{DshAction, SessionSummary};
 use crate::pet::{self, Pet};
+use crate::runtime::{AppCommand, SharedBridge, WM_DSH_EVENT};
 use crate::state::Catalog;
 use crate::tray;
 use crate::webm::WebM;
 use crate::win32::{PetWindow, WindowCallback};
 
 pub const WM_TRAY: u32 = WM_APP + 100;
+const MAX_PENDING_AUTO_SESSIONS: usize = 8;
+const MAX_PENDING_AUTO_ACTIONS_PER_SESSION: usize = 16;
 
 pub struct App {
     pub pets: Vec<Pet>,
@@ -26,10 +33,26 @@ pub struct App {
     pub quitting: bool,
     next_pet_id: usize,
     pub instance: windows_sys::Win32::Foundation::HINSTANCE,
+    pub app_handle: Option<tauri::AppHandle>,
+    pub bridge: SharedBridge,
+    commands: Receiver<AppCommand>,
+    pub bubble_store: crate::bubble::BubbleStore,
+    pub tray: crate::tray::Tray,
+    sessions: HashMap<String, SessionSummary>,
+    auto_session_id: Option<String>,
+    pending_auto_actions: HashMap<String, Vec<DshAction>>,
+    completed_jobs: HashSet<String>,
+    jobs_baselined: HashSet<String>,
 }
 
 impl App {
-    pub fn new(instance: windows_sys::Win32::Foundation::HINSTANCE) -> App {
+    pub fn new(
+        instance: windows_sys::Win32::Foundation::HINSTANCE,
+        app_handle: Option<tauri::AppHandle>,
+        bridge: SharedBridge,
+        commands: Receiver<AppCommand>,
+        bubble_store: crate::bubble::BubbleStore,
+    ) -> App {
         // 共享素材：解析全部 webm（内存共享，各宠物独立解码器）
         let catalog = Rc::new(Catalog::from_assets());
         let mut anims: HashMap<String, Rc<WebM>> = HashMap::new();
@@ -48,6 +71,16 @@ impl App {
             quitting: false,
             next_pet_id: 1,
             instance,
+            app_handle,
+            bridge,
+            commands,
+            bubble_store,
+            tray: crate::tray::Tray::new(),
+            sessions: HashMap::new(),
+            auto_session_id: None,
+            pending_auto_actions: HashMap::new(),
+            completed_jobs: HashSet::new(),
+            jobs_baselined: HashSet::new(),
         };
         // 创建所有已保存的宠物（至少一只）
         let count = app.cfg.pets.len().max(1);
@@ -61,13 +94,24 @@ impl App {
     /// 用已有配置创建宠物（按 id 追加）。
     fn spawn_pet_from_cfg(&mut self, id: usize, pc: &PetConfig) {
         if let Some(win) = PetWindow::create(self.instance, pc.on_top) {
-            let mut pet = Pet::new(id, win, self.catalog.clone(), &self.anims, pc);
+            let mut pet = Pet::new(
+                id,
+                win,
+                self.catalog.clone(),
+                &self.anims,
+                pc,
+                &self.cfg.random_actions,
+            );
             pet.restore_position(pc);
             self.pets.push(pet);
             if self.next_pet_id <= id {
                 self.next_pet_id = id + 1;
             }
         }
+    }
+
+    pub fn start_dsh_listener(&self) {
+        crate::dsh::start_listener(self.cfg.dsh.address.clone(), self.bridge.clone());
     }
 
     /// 生成一只新桌宠。
@@ -86,8 +130,7 @@ impl App {
             let _ = (x, y, x2);
         }
         self.spawn_pet_from_cfg(id, &pc);
-        self.cfg.pets = self.pets.iter().map(|_| PetConfig::default()).collect();
-        // 立即保存各宠物当前配置
+        self.cfg.pets.push(pc);
         self.save_all_positions();
     }
 
@@ -102,6 +145,7 @@ impl App {
                 self.cfg.pets.remove(idx);
             }
             self.cfg.save();
+            self.bridge.set_wake_hwnd(self.primary_hwnd());
         }
         if self.pets.is_empty() {
             self.quit_all();
@@ -134,11 +178,19 @@ impl App {
     pub fn quit_all(&mut self) {
         self.quitting = true;
         self.save_all_positions();
-        unsafe { PostQuitMessage(0) };
+        self.tray.remove(self.primary_hwnd());
+        if let Some(handle) = &self.app_handle {
+            handle.exit(0);
+        } else {
+            unsafe { PostQuitMessage(0) };
+        }
     }
 
     pub fn primary_hwnd(&self) -> HWND {
-        self.pets.first().map(|p| p.win.hwnd).unwrap_or(std::ptr::null_mut())
+        self.pets
+            .first()
+            .map(|p| p.win.hwnd)
+            .unwrap_or(std::ptr::null_mut())
     }
 
     pub fn toggle_all_visible(&mut self) {
@@ -160,34 +212,425 @@ impl App {
                 let on = !crate::autostart::is_enabled();
                 crate::autostart::set_enabled(on);
             }
+            pet::MID_SETTINGS => {
+                if let Some(handle) = &self.app_handle {
+                    let _ = crate::settings::show(handle);
+                }
+            }
             _ => {
                 if let Some(pet) = self.pets.iter_mut().find(|p| p.win.hwnd == hwnd) {
                     pet.apply_command(cmd);
                 }
+                self.sync_bubble_to_pet(hwnd);
                 self.save_all_positions();
             }
         }
     }
+
+    fn drain_commands(&mut self) {
+        while let Ok(command) = self.commands.try_recv() {
+            match command {
+                AppCommand::DshFrame {
+                    generation,
+                    stream,
+                    envelope,
+                } => {
+                    if generation != self.bridge.generation() {
+                        continue;
+                    }
+                    let _ = stream;
+                    if let Some((session_id, rpc_id)) =
+                        crate::dsh::resolved_question_from_envelope(&envelope)
+                    {
+                        self.resolve_question(&session_id, &rpc_id);
+                    }
+                    if self.seed_background_job_baseline(&envelope) {
+                        continue;
+                    }
+                    for action in crate::dsh::actions_from_envelope(&envelope) {
+                        self.dispatch_dsh_action(action);
+                    }
+                }
+                AppCommand::Sessions {
+                    generation,
+                    sessions,
+                } => {
+                    if generation != self.bridge.generation() {
+                        continue;
+                    }
+                    self.apply_sessions(sessions);
+                }
+                AppCommand::ApplySettings(update) => self.apply_settings(update),
+            }
+        }
+    }
+
+    fn apply_sessions(&mut self, sessions: Vec<SessionSummary>) {
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|path| path.to_string_lossy().to_string());
+        self.auto_session_id = sessions
+            .iter()
+            .find(|session| {
+                !session.blank
+                    && cwd.as_ref().is_some_and(|cwd| {
+                        session
+                            .cwd
+                            .as_ref()
+                            .is_some_and(|value| value.eq_ignore_ascii_case(cwd))
+                    })
+            })
+            .or_else(|| sessions.iter().find(|session| !session.blank))
+            .map(|session| session.session_id.clone());
+        self.sessions = sessions
+            .into_iter()
+            .map(|session| (session.session_id.clone(), session))
+            .collect();
+        self.replay_pending_auto_actions();
+    }
+
+    fn apply_settings(&mut self, update: crate::runtime::SettingsUpdate) {
+        let address_changed = self.cfg.dsh.address != update.address;
+        self.cfg.dsh.address = update.address;
+        self.cfg.event_mappings = update.event_mappings;
+        self.cfg.random_actions = update.random_actions;
+        for binding in update.pet_sessions {
+            if binding.pet_id == 0 {
+                continue;
+            }
+            if let Some(config) = self.cfg.pets.get_mut(binding.pet_id - 1) {
+                config.session_id = binding.session_id;
+            }
+        }
+        for pet in &mut self.pets {
+            pet.set_random_action_interval(
+                self.cfg.random_actions.min_seconds,
+                self.cfg.random_actions.max_seconds,
+            );
+        }
+        self.cfg.save();
+        if address_changed {
+            self.sessions.clear();
+            self.auto_session_id = None;
+            self.pending_auto_actions.clear();
+            self.completed_jobs.clear();
+            self.jobs_baselined.clear();
+            self.start_dsh_listener();
+        }
+    }
+
+    fn session_menu_entries(&self) -> Vec<pet::SessionMenuEntry> {
+        let mut sessions: Vec<&SessionSummary> = self
+            .sessions
+            .values()
+            .filter(|session| !session.blank)
+            .collect();
+        sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        sessions
+            .into_iter()
+            .map(|session| {
+                let title = session.title.as_deref().unwrap_or("未命名会话");
+                let short_id = session
+                    .session_id
+                    .rsplit('-')
+                    .next()
+                    .unwrap_or(&session.session_id);
+                let state = if session.running { "● " } else { "" };
+                pet::SessionMenuEntry {
+                    session_id: session.session_id.clone(),
+                    label: format!("{state}{} · {short_id}", truncate_menu_text(title, 26)),
+                }
+            })
+            .collect()
+    }
+
+    fn bind_pet_session(&mut self, hwnd: HWND, cmd: usize, sessions: &[pet::SessionMenuEntry]) {
+        let Some(index) = self.pets.iter().position(|item| item.win.hwnd == hwnd) else {
+            return;
+        };
+        let (session_id, body) = if cmd == pet::MID_SESSION_AUTO {
+            (None, "自动跟随当前目录最近活跃的会话".to_string())
+        } else {
+            let Some(entry) = cmd
+                .checked_sub(pet::MID_SESSION_BASE)
+                .and_then(|item| sessions.get(item))
+            else {
+                return;
+            };
+            (Some(entry.session_id.clone()), entry.label.clone())
+        };
+        while self.cfg.pets.len() <= index {
+            self.cfg.pets.push(PetConfig::default());
+        }
+        self.cfg.pets[index].session_id = session_id.clone();
+        self.cfg.save();
+
+        if let Some(handle) = &self.app_handle {
+            let pet = &self.pets[index];
+            let action = DshAction {
+                event_key: "session_binding".to_string(),
+                session_id: session_id
+                    .or_else(|| self.auto_session_id.clone())
+                    .unwrap_or_default(),
+                title: "监听会话已切换".to_string(),
+                body,
+                rpc_id: None,
+                questions: Vec::new(),
+                job_id: None,
+            };
+            let _ = crate::bubble::show(
+                handle,
+                &self.bubble_store,
+                pet.id,
+                pet.win.get_content_rect(),
+                &self.cfg.dsh.address,
+                &action,
+            );
+        }
+    }
+
+    /// The first `session/jobs` frame after subscribing is a historical snapshot.
+    /// Remember its completed IDs without presenting them as newly finished work.
+    fn seed_background_job_baseline(&mut self, envelope: &serde_json::Value) -> bool {
+        let Some(payload) = envelope.get("payload") else {
+            return false;
+        };
+        if payload.get("type").and_then(serde_json::Value::as_str) != Some("session/jobs") {
+            return false;
+        }
+        let Some(session_id) = payload.get("sessionId").and_then(serde_json::Value::as_str) else {
+            return true;
+        };
+        if !self.jobs_baselined.insert(session_id.to_string()) {
+            return false;
+        }
+        if let Some(jobs) = payload.get("jobs").and_then(serde_json::Value::as_array) {
+            for job in jobs {
+                if job.get("status").and_then(serde_json::Value::as_str) != Some("completed") {
+                    continue;
+                }
+                if let Some(job_id) = job.get("id").and_then(serde_json::Value::as_str) {
+                    self.completed_jobs.insert(format!("{session_id}:{job_id}"));
+                }
+            }
+        }
+        true
+    }
+
+    fn dispatch_dsh_action(&mut self, action: DshAction) {
+        if let Some(job_id) = &action.job_id {
+            if !self
+                .completed_jobs
+                .insert(format!("{}:{job_id}", action.session_id))
+            {
+                return;
+            }
+        }
+        let animation = match self.cfg.event_mappings.animation_for(&action.event_key) {
+            Some(value) => value.to_string(),
+            None => return,
+        };
+
+        let waits_for_auto_session = self.has_auto_bound_pet()
+            && self.auto_session_id.as_deref() != Some(action.session_id.as_str())
+            && self
+                .sessions
+                .get(&action.session_id)
+                .map_or(true, |session| session.blank);
+        if waits_for_auto_session {
+            self.buffer_auto_action(action.clone());
+            self.bridge.request_session_refresh();
+        }
+
+        self.present_dsh_action(&action, &animation, false);
+    }
+
+    fn has_auto_bound_pet(&self) -> bool {
+        (0..self.pets.len()).any(|index| {
+            self.cfg
+                .pets
+                .get(index)
+                .and_then(|config| config.session_id.as_deref())
+                .is_none()
+        })
+    }
+
+    fn buffer_auto_action(&mut self, action: DshAction) {
+        if !self.pending_auto_actions.contains_key(&action.session_id)
+            && self.pending_auto_actions.len() >= MAX_PENDING_AUTO_SESSIONS
+        {
+            return;
+        }
+        let pending = self
+            .pending_auto_actions
+            .entry(action.session_id.clone())
+            .or_default();
+        if pending.len() >= MAX_PENDING_AUTO_ACTIONS_PER_SESSION {
+            pending.remove(0);
+        }
+        pending.push(action);
+    }
+
+    fn replay_pending_auto_actions(&mut self) {
+        let selected_session_id = self.auto_session_id.clone();
+        let pending = selected_session_id
+            .as_ref()
+            .and_then(|session_id| self.pending_auto_actions.remove(session_id))
+            .unwrap_or_default();
+
+        // 已经能从列表确认、但没有被自动模式选中的会话，不再保留其历史提示。
+        self.pending_auto_actions.retain(|session_id, _| {
+            self.sessions
+                .get(session_id)
+                .map_or(true, |session| session.blank)
+        });
+
+        for action in pending {
+            let Some(animation) = self
+                .cfg
+                .event_mappings
+                .animation_for(&action.event_key)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            self.present_dsh_action(&action, &animation, true);
+        }
+    }
+
+    fn resolve_question(&mut self, session_id: &str, rpc_id: &str) {
+        let remove_pending_entry = self
+            .pending_auto_actions
+            .get_mut(session_id)
+            .map(|actions| {
+                actions.retain(|action| action.rpc_id.as_deref() != Some(rpc_id));
+                actions.is_empty()
+            })
+            .unwrap_or(false);
+        if remove_pending_entry {
+            self.pending_auto_actions.remove(session_id);
+        }
+        if let Some(handle) = &self.app_handle {
+            let _ = crate::bubble::dismiss_question(handle, &self.bubble_store, session_id, rpc_id);
+        }
+    }
+
+    fn present_dsh_action(&mut self, action: &DshAction, animation: &str, auto_only: bool) {
+        let auto_session = self.auto_session_id.as_deref();
+        let address = self.cfg.dsh.address.clone();
+        let show_bubble = matches!(
+            action.event_key.as_str(),
+            "task_started"
+                | "task_completed"
+                | "question_pending"
+                | "agent_error"
+                | "background_job_completed"
+        );
+
+        for index in 0..self.pets.len() {
+            let explicit_session = self
+                .cfg
+                .pets
+                .get(index)
+                .and_then(|config| config.session_id.as_deref());
+            if auto_only && explicit_session.is_some() {
+                continue;
+            }
+            let selected = explicit_session.or(auto_session);
+            if selected != Some(action.session_id.as_str()) {
+                continue;
+            }
+            let pet = &mut self.pets[index];
+            pet.trigger_event_animation(&animation);
+            if show_bubble {
+                if let Some(handle) = &self.app_handle {
+                    let _ = crate::bubble::show(
+                        handle,
+                        &self.bubble_store,
+                        pet.id,
+                        pet.win.get_content_rect(),
+                        &address,
+                        &action,
+                    );
+                }
+            }
+        }
+    }
+
+    fn sync_bubble_to_pet(&self, hwnd: HWND) {
+        let Some(pet) = self.pets.iter().find(|pet| pet.win.hwnd == hwnd) else {
+            return;
+        };
+        if let Some(handle) = &self.app_handle {
+            let _ = crate::bubble::follow(
+                handle,
+                &self.bubble_store,
+                pet.id,
+                pet.win.get_content_rect(),
+            );
+        }
+    }
+
+    fn forward_pet_message(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        let index = self.pets.iter().position(|pet| pet.win.hwnd == hwnd)?;
+        let before = self.pets[index].win.get_rect();
+        let result = self.pets[index].on_wnd_message(msg, wparam, lparam);
+        let after = self.pets[index].win.get_rect();
+        if before != after {
+            self.sync_bubble_to_pet(hwnd);
+        }
+        result
+    }
+}
+
+fn truncate_menu_text(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
 }
 
 impl WindowCallback for App {
-    fn on_wnd_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    fn on_wnd_message(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
         match msg {
             WM_RBUTTONUP => {
-                if let Some(pet) = self.pets.iter_mut().find(|p| p.win.hwnd == hwnd) {
-                    let cmd = pet.on_context_menu(lparam);
-                    if cmd != 0 {
+                if let Some(index) = self.pets.iter().position(|item| item.win.hwnd == hwnd) {
+                    let sessions = self.session_menu_entries();
+                    let selected_session_id = self
+                        .cfg
+                        .pets
+                        .get(index)
+                        .and_then(|config| config.session_id.clone());
+                    let cmd = self.pets[index].on_context_menu(
+                        lparam,
+                        &sessions,
+                        selected_session_id.as_deref(),
+                    );
+                    if cmd == pet::MID_SESSION_AUTO || cmd >= pet::MID_SESSION_BASE {
+                        self.bind_pet_session(hwnd, cmd, &sessions);
+                    } else if cmd != 0 {
                         self.handle_pet_command(hwnd, cmd);
                     }
                 }
                 Some(0)
             }
             WM_LBUTTONUP => {
-                let r = self
-                    .pets
-                    .iter_mut()
-                    .find(|p| p.win.hwnd == hwnd)
-                    .and_then(|p| p.on_wnd_message(msg, wparam, lparam));
+                let r = self.forward_pet_message(hwnd, msg, wparam, lparam);
                 // 拖拽/点击后保存位置
                 self.save_pet_position(hwnd);
                 r
@@ -203,12 +646,11 @@ impl WindowCallback for App {
                 }
                 Some(0)
             }
-            _ => {
-                self.pets
-                    .iter_mut()
-                    .find(|p| p.win.hwnd == hwnd)
-                    .and_then(|p| p.on_wnd_message(msg, wparam, lparam))
+            WM_DSH_EVENT => {
+                self.drain_commands();
+                Some(0)
             }
+            _ => self.forward_pet_message(hwnd, msg, wparam, lparam),
         }
     }
 }

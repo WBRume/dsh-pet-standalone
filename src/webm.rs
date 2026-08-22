@@ -56,11 +56,67 @@ impl WebM {
 
     /// 总时长（毫秒）。
     pub fn duration_ms(&self) -> u64 {
-        if self.frames.is_empty() {
-            0
-        } else {
-            self.frames.last().unwrap().timecode_ms + self.frame_ms()
+        let Some(first) = self.frames.first() else {
+            return 0;
+        };
+        self.frames
+            .last()
+            .unwrap()
+            .timecode_ms
+            .saturating_sub(first.timecode_ms)
+            + self.frame_ms()
+    }
+
+    /// 给定动画已播放时间，返回所有已到期帧之后的索引。
+    /// 从 `next_frame` 开始扫描，避免每个 tick 重复遍历已播放帧。
+    pub fn due_frame_end(&self, next_frame: usize, elapsed_ms: u64) -> usize {
+        let Some(first) = self.frames.first() else {
+            return 0;
+        };
+        let base = first.timecode_ms;
+        let mut end = next_frame.min(self.frames.len());
+        while end < self.frames.len()
+            && self.frames[end].timecode_ms.saturating_sub(base) <= elapsed_ms
+        {
+            end += 1;
         }
+        end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Frame, WebM};
+
+    fn webm_with_timestamps(timestamps: &[u64]) -> WebM {
+        WebM {
+            width: 640,
+            height: 360,
+            fps: 24.0,
+            frames: timestamps
+                .iter()
+                .map(|timecode_ms| Frame {
+                    timecode_ms: *timecode_ms,
+                    video: Vec::new(),
+                    alpha: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn due_frames_follow_container_timestamps() {
+        let webm = webm_with_timestamps(&[0, 42, 83, 125]);
+        assert_eq!(webm.due_frame_end(1, 41), 1);
+        assert_eq!(webm.due_frame_end(1, 42), 2);
+        assert_eq!(webm.due_frame_end(2, 124), 3);
+        assert_eq!(webm.due_frame_end(3, 125), 4);
+    }
+
+    #[test]
+    fn duration_is_relative_to_first_timestamp() {
+        let webm = webm_with_timestamps(&[100, 142, 183]);
+        assert_eq!(webm.duration_ms(), 125);
     }
 }
 
@@ -165,14 +221,19 @@ fn parse_block_additions(data: &[u8]) -> Option<Vec<u8>> {
     walk(data, 0, data.len(), &mut |id, payload, plen| {
         if id == BLOCK_MORE {
             // 在 BlockMore 里找 BlockAdditional (0xA5)
-            walk(&data[payload..payload + plen], 0, plen, &mut |id2, p2, l2| {
-                if id2 == BLOCK_ADDITIONAL {
-                    alpha = Some(data[payload + p2..payload + p2 + l2].to_vec());
-                    false // 只取第一个
-                } else {
-                    true
-                }
-            });
+            walk(
+                &data[payload..payload + plen],
+                0,
+                plen,
+                &mut |id2, p2, l2| {
+                    if id2 == BLOCK_ADDITIONAL {
+                        alpha = Some(data[payload + p2..payload + p2 + l2].to_vec());
+                        false // 只取第一个
+                    } else {
+                        true
+                    }
+                },
+            );
         }
         true
     });
@@ -273,8 +334,7 @@ impl WebM {
                                     _ => true,
                                 });
                                 if let Some(video) = video {
-                                    let tms =
-                                        timecode_ms(cluster_timecode + tc, timecode_scale);
+                                    let tms = timecode_ms(cluster_timecode + tc, timecode_scale);
                                     block_data.push(Frame {
                                         timecode_ms: tms,
                                         video,
@@ -300,7 +360,11 @@ impl WebM {
         frames.sort_by_key(|f| f.timecode_ms);
         let mut fps = 24.0;
         if frames.len() > 2 {
-            let mut deltas: Vec<u64> = frames.windows(2).map(|w| w[1].timecode_ms.saturating_sub(w[0].timecode_ms)).filter(|d| *d > 0).collect();
+            let mut deltas: Vec<u64> = frames
+                .windows(2)
+                .map(|w| w[1].timecode_ms.saturating_sub(w[0].timecode_ms))
+                .filter(|d| *d > 0)
+                .collect();
             if !deltas.is_empty() {
                 deltas.sort();
                 let med = deltas[deltas.len() / 2];

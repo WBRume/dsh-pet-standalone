@@ -1,11 +1,13 @@
 //! 系统托盘（Shell_NotifyIconW）。
 use windows_sys::Win32::{
-    Foundation::{HWND, WPARAM},
+    Foundation::HWND,
     UI::Shell::{
-        NOTIFYICONDATAW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-        NIM_MODIFY, NOTIFYICON_VERSION, NOTIFYICON_VERSION_4,
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     },
-    UI::WindowsAndMessaging::{CreatePopupMenu, AppendMenuW, DestroyMenu, TrackPopupMenu, MF_STRING, MF_SEPARATOR, WM_LBUTTONDBLCLK, WM_RBUTTONUP, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TPM_RETURNCMD},
+    UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, TrackPopupMenu, MF_SEPARATOR, MF_STRING,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    },
 };
 
 use crate::app::App;
@@ -68,6 +70,7 @@ pub fn show_menu(app: &mut App) {
         AppendMenuW(menu, MF_STRING, 1001, wide("显示/隐藏"));
         AppendMenuW(menu, MF_STRING, 1002, wide("开机自启"));
         AppendMenuW(menu, MF_STRING, 1003, wide("生成新桌宠"));
+        AppendMenuW(menu, MF_STRING, 1005, wide("设置…"));
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, 1004, wide("退出"));
     }
@@ -93,6 +96,11 @@ pub fn show_menu(app: &mut App) {
             crate::autostart::set_enabled(on);
         }
         1003 => app.spawn_pet(),
+        1005 => {
+            if let Some(handle) = &app.app_handle {
+                let _ = crate::settings::show(handle);
+            }
+        }
         1004 => app.quit_all(),
         _ => {}
     }

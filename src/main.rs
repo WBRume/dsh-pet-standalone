@@ -1,13 +1,17 @@
-//! dsh-pet 独立桌宠 —— Windows 原生 Win32 + libvpx 静态链接，单 exe。
+//! dsh-pet —— Tauri 应用外壳 + Win32 原生透明桌宠窗口 + libvpx。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod assets;
 mod autostart;
+mod bubble;
 mod clip;
 mod config;
+mod dsh;
 mod monitor;
 mod pet;
+mod runtime;
+mod settings;
 mod state;
 mod tray;
 mod vpx;
@@ -19,8 +23,8 @@ use std::ffi::c_void;
 use windows_sys::Win32::{
     Foundation::HINSTANCE,
     Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleDC, CreateDIBSection,
-        DeleteDC, DeleteObject, DIB_RGB_COLORS, SelectObject,
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::HiDpi::SetProcessDpiAwarenessContext,
@@ -28,31 +32,100 @@ use windows_sys::Win32::{
 };
 
 fn main() {
+    if run_probe_if_requested() {
+        return;
+    }
     // 感知 DPI（物理像素坐标，避免缩放失真）
     unsafe {
         SetProcessDpiAwarenessContext(-4isize as _); // PER_MONITOR_AWARE_V2
     }
     state::init_random();
 
-    let instance: HINSTANCE = unsafe { GetModuleHandleW(std::ptr::null()) } as HINSTANCE;
-    let mut app = app::App::new(instance);
-    if app.pets.is_empty() {
-        return;
+    let (command_tx, command_rx) = std::sync::mpsc::channel();
+    let bridge = runtime::SharedBridge::new(command_tx);
+    let bubble_store = bubble::BubbleStore::default();
+    let setup_bridge = bridge.clone();
+    let setup_bubbles = bubble_store.clone();
+    let open_settings_on_start = std::env::args().any(|arg| arg == "--settings");
+
+    let tauri_app = tauri::Builder::default()
+        .manage(bridge)
+        .manage(bubble_store)
+        .invoke_handler(tauri::generate_handler![
+            settings::get_settings,
+            settings::list_sessions,
+            settings::get_dsh_status,
+            settings::save_settings,
+            settings::answer_question,
+            bubble::get_bubble,
+            bubble::dismiss_bubble,
+        ])
+        .setup(move |tauri_app| {
+            let instance: HINSTANCE = unsafe { GetModuleHandleW(std::ptr::null()) } as HINSTANCE;
+            let native_app = app::App::new(
+                instance,
+                Some(tauri_app.handle().clone()),
+                setup_bridge.clone(),
+                command_rx,
+                setup_bubbles.clone(),
+            );
+            if native_app.pets.is_empty() {
+                return Err("无法创建桌宠窗口".into());
+            }
+            let native_app: &'static mut app::App = Box::leak(Box::new(native_app));
+            setup_bridge.set_wake_hwnd(native_app.primary_hwnd());
+            win32::set_global_callback(native_app);
+
+            let icon = generate_icon(native_app);
+            let primary = native_app.primary_hwnd();
+            let _ = native_app.tray.add(primary, icon, "dsh-pet · DSH 已接入");
+            native_app.start_dsh_listener();
+            if open_settings_on_start {
+                let _ = settings::show(
+                    &native_app
+                        .app_handle
+                        .clone()
+                        .expect("Tauri handle is available"),
+                );
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("构建 Tauri 应用失败");
+
+    tauri_app.run(|_handle, event| {
+        if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+            // 关闭设置窗口不退出常驻桌宠；托盘/右键“退出”使用程序化退出码。
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
+}
+
+fn run_probe_if_requested() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--dsh-probe") {
+        return false;
     }
-
-    // 回调绑定
-    win32::set_global_callback(&mut app);
-
-    // 托盘图标：从当前帧生成
-    let icon = generate_icon(&mut app);
-    let mut tray = tray::Tray::new();
-    let _ = tray.add(app.primary_hwnd(), icon, "dsh-pet 独立桌宠");
-
-    // 消息循环
-    let _ = win32::message_loop();
-
-    app.save_all_positions();
-    tray.remove(app.primary_hwnd());
+    let address = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:3080");
+    let Some(session_id) = args.get(3) else {
+        eprintln!("用法: dsh-pet --dsh-probe host:port session-id");
+        std::process::exit(2);
+    };
+    match dsh::probe_session(address, session_id, std::time::Duration::from_secs(8)) {
+        Ok(envelope) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&envelope).unwrap_or_default()
+            );
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// 从当前渲染帧生成 32×32 托盘图标（CreateIconIndirect）。
@@ -83,7 +156,14 @@ fn generate_icon(app: &mut app::App) -> isize {
     cbmi.bmiHeader.biCompression = BI_RGB;
     let mut color_bits: *mut c_void = std::ptr::null_mut();
     let color_bmp = unsafe {
-        CreateDIBSection(hdc, &cbmi, DIB_RGB_COLORS, &mut color_bits, std::ptr::null_mut(), 0)
+        CreateDIBSection(
+            hdc,
+            &cbmi,
+            DIB_RGB_COLORS,
+            &mut color_bits,
+            std::ptr::null_mut(),
+            0,
+        )
     };
 
     // 1bpp mask 位图
@@ -95,7 +175,14 @@ fn generate_icon(app: &mut app::App) -> isize {
     mbmi.bmiHeader.biBitCount = 1;
     let mut mask_bits: *mut c_void = std::ptr::null_mut();
     let mask_bmp = unsafe {
-        CreateDIBSection(hdc, &mbmi, DIB_RGB_COLORS, &mut mask_bits, std::ptr::null_mut(), 0)
+        CreateDIBSection(
+            hdc,
+            &mbmi,
+            DIB_RGB_COLORS,
+            &mut mask_bits,
+            std::ptr::null_mut(),
+            0,
+        )
     };
 
     if color_bmp.is_null() || mask_bmp.is_null() {
