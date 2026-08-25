@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
-use crate::dsh::{DshAction, QuestionItem};
+use crate::dsh::{ApprovalItem, DshAction, QuestionItem};
 
 const NOTICE_WIDTH: u32 = 300;
 const NOTICE_HEIGHT: u32 = 132;
@@ -22,6 +22,7 @@ pub struct BubblePayload {
     pub session_id: String,
     pub rpc_id: Option<String>,
     pub questions: Vec<QuestionItem>,
+    pub approval: Option<ApprovalItem>,
 }
 
 #[derive(Clone, Default)]
@@ -53,6 +54,25 @@ impl BubbleStore {
                     .filter_map(|(pet_id, payload)| {
                         (payload.session_id == session_id
                             && payload.rpc_id.as_deref() == Some(rpc_id))
+                        .then_some(*pet_id)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn approval_pet_ids(&self, session_id: &str, approval_id: &str) -> Vec<usize> {
+        self.0
+            .lock()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|(pet_id, payload)| {
+                        (payload.session_id == session_id
+                            && payload
+                                .approval
+                                .as_ref()
+                                .is_some_and(|approval| approval.id == approval_id))
                         .then_some(*pet_id)
                     })
                     .collect()
@@ -104,6 +124,22 @@ pub fn dismiss_question(
     first_error.map_or(Ok(()), Err)
 }
 
+/// DSH 在任意客户端完成或撤回审批后，关闭所有展示同一审批的桌宠气泡。
+pub fn dismiss_approval(
+    handle: &tauri::AppHandle,
+    store: &BubbleStore,
+    session_id: &str,
+    approval_id: &str,
+) -> Result<(), String> {
+    let mut first_error = None;
+    for pet_id in store.approval_pet_ids(session_id, approval_id) {
+        if let Err(error) = dismiss_pet(handle, store, pet_id) {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 pub fn show(
     handle: &tauri::AppHandle,
     store: &BubbleStore,
@@ -112,7 +148,8 @@ pub fn show(
     address: &str,
     action: &DshAction,
 ) -> Result<(), String> {
-    let interactive = !action.questions.is_empty() && action.rpc_id.is_some();
+    let interactive =
+        (!action.questions.is_empty() || action.approval.is_some()) && action.rpc_id.is_some();
     let (width, height) = bubble_size(interactive);
     let payload = BubblePayload {
         pet_id,
@@ -123,6 +160,7 @@ pub fn show(
         session_id: action.session_id.clone(),
         rpc_id: action.rpc_id.clone(),
         questions: action.questions.clone(),
+        approval: action.approval.clone(),
     };
     store.set(payload);
 
@@ -179,7 +217,8 @@ pub fn follow(
     if !window.is_visible().map_err(|error| error.to_string())? {
         return Ok(());
     }
-    let interactive = !payload.questions.is_empty() && payload.rpc_id.is_some();
+    let interactive =
+        (!payload.questions.is_empty() || payload.approval.is_some()) && payload.rpc_id.is_some();
     let (width, height) = bubble_size(interactive);
     let (x, y) = bubble_position(pet_rect, width, height);
     window

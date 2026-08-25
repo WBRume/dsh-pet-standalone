@@ -57,6 +57,7 @@ pub struct EventMappings {
     pub task_started: String,
     pub task_completed: String,
     pub question_pending: String,
+    pub approval_pending: String,
     pub agent_error: String,
     pub background_job_completed: String,
 }
@@ -67,6 +68,7 @@ impl EventMappings {
             "task_started" => Some(&self.task_started),
             "task_completed" => Some(&self.task_completed),
             "question_pending" => Some(&self.question_pending),
+            "approval_pending" => Some(&self.approval_pending),
             "agent_error" => Some(&self.agent_error),
             "background_job_completed" => Some(&self.background_job_completed),
             _ => None,
@@ -80,6 +82,7 @@ impl Default for EventMappings {
             task_started: "深度思考碎碎念".to_string(),
             task_completed: "点击回应 - 开心跃动".to_string(),
             question_pending: "东张西望".to_string(),
+            approval_pending: "东张西望".to_string(),
             agent_error: "被吓一跳（炸毛）".to_string(),
             background_job_completed: "轻快记录".to_string(),
         }
@@ -175,6 +178,11 @@ impl ConfigFile {
             &legacy,
             &["question_requested"],
             &mut self.event_mappings.question_pending,
+        );
+        apply_legacy_mapping(
+            &legacy,
+            &["approval_requested"],
+            &mut self.event_mappings.approval_pending,
         );
         apply_legacy_mapping(
             &legacy,
@@ -328,6 +336,7 @@ mod tests {
             mappings.animation_for("task_started"),
             Some("深度思考碎碎念")
         );
+        assert_eq!(mappings.animation_for("approval_pending"), Some("东张西望"));
         assert_eq!(mappings.animation_for("token_output"), None);
         assert_eq!(mappings.animation_for("tool_call"), None);
         assert_eq!(mappings.animation_for("unknown"), None);

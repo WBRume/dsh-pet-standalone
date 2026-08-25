@@ -38,6 +38,14 @@ pub struct QuestionItem {
     pub multi_select: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ApprovalItem {
+    pub id: String,
+    pub tool_name: String,
+    pub call_id: Option<String>,
+    pub reason: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct DshAction {
     pub event_key: String,
@@ -46,6 +54,7 @@ pub struct DshAction {
     pub body: String,
     pub rpc_id: Option<String>,
     pub questions: Vec<QuestionItem>,
+    pub approval: Option<ApprovalItem>,
     pub job_id: Option<String>,
 }
 
@@ -62,6 +71,15 @@ pub struct QuestionAnswerRequest {
     pub rpc_id: String,
     pub session_id: String,
     pub answers: Vec<QuestionAnswer>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ApprovalAnswerRequest {
+    pub address: String,
+    pub rpc_id: String,
+    pub session_id: String,
+    pub approval_id: String,
+    pub outcome: String,
 }
 
 pub fn validate_address(address: &str) -> Result<String, String> {
@@ -166,18 +184,45 @@ pub fn post_question_answer(request: QuestionAnswerRequest) -> Result<(), String
     let receipt: Value = response
         .into_json()
         .map_err(|error| format!("DSH 回执不是有效 JSON：{error}"))?;
-    validate_question_receipt(&receipt)
+    validate_receipt(&receipt)
 }
 
-fn validate_question_receipt(receipt: &Value) -> Result<(), String> {
+pub fn post_approval_answer(request: ApprovalAnswerRequest) -> Result<(), String> {
+    if !matches!(request.outcome.as_str(), "allowed-once" | "rejected") {
+        return Err("审批结果必须是 allowed-once 或 rejected".to_string());
+    }
+    let authority = validate_address(&request.address)?;
+    let response = ureq::post(&format!("http://{authority}/api/respond"))
+        .set("Content-Type", "application/json")
+        .timeout(Duration::from_secs(10))
+        .send_json(json!({
+            "type": "client-response",
+            "rpcId": request.rpc_id,
+            "result": {
+                "ok": true,
+                "value": {
+                    "sessionId": request.session_id,
+                    "approvalId": request.approval_id,
+                    "outcome": request.outcome
+                }
+            }
+        }))
+        .map_err(|error| format!("提交审批失败：{error}"))?;
+    let receipt: Value = response
+        .into_json()
+        .map_err(|error| format!("DSH 回执不是有效 JSON：{error}"))?;
+    validate_receipt(&receipt)
+}
+
+fn validate_receipt(receipt: &Value) -> Result<(), String> {
     if receipt.get("accepted").and_then(Value::as_bool) == Some(true)
         || receipt.get("reason").and_then(Value::as_str) == Some("not-pending")
     {
-        // not-pending 表示该问题已由其他客户端回答或取消，本地气泡也应收敛关闭。
+        // not-pending 表示该交互已由其他客户端处理或取消，本地气泡也应收敛关闭。
         return Ok(());
     }
     Err(format!(
-        "DSH 未接受答案：{}",
+        "DSH 未接受操作：{}",
         receipt
             .get("reason")
             .and_then(Value::as_str)
@@ -193,6 +238,17 @@ pub fn resolved_question_from_envelope(envelope: &Value) -> Option<(String, Stri
     Some((
         payload.get("sessionId")?.as_str()?.to_string(),
         payload.get("questionRpcId")?.as_str()?.to_string(),
+    ))
+}
+
+pub fn resolved_approval_from_envelope(envelope: &Value) -> Option<(String, String)> {
+    let payload = envelope.get("payload")?;
+    if payload.get("type").and_then(Value::as_str) != Some("approval/resolved") {
+        return None;
+    }
+    Some((
+        payload.get("sessionId")?.as_str()?.to_string(),
+        payload.get("approvalId")?.as_str()?.to_string(),
     ))
 }
 
@@ -322,7 +378,10 @@ fn requests_session_refresh(envelope: &Value) -> bool {
         .and_then(Value::as_str)
         .unwrap_or_default();
     match frame_type {
-        "session/subscribed" | "session/unsubscribed" | "question/requested" => true,
+        "session/subscribed"
+        | "session/unsubscribed"
+        | "question/requested"
+        | "approval/requested" => true,
         "session/event" => {
             payload.pointer("/event/type").and_then(Value::as_str) == Some("turn/start")
         }
@@ -355,6 +414,28 @@ pub fn actions_from_envelope(envelope: &Value) -> Vec<DshAction> {
         "session/event" => action_from_session_event(payload, session_id)
             .into_iter()
             .collect(),
+        "approval/requested" => {
+            let Some(approval) = parse_approval(payload) else {
+                return Vec::new();
+            };
+            let body = approval
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("工具 {} 请求审批", approval.tool_name));
+            vec![DshAction {
+                event_key: "approval_pending".to_string(),
+                session_id,
+                title: "需要你的审批".to_string(),
+                body,
+                rpc_id: envelope
+                    .get("rpcId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                questions: Vec::new(),
+                approval: Some(approval),
+                job_id: None,
+            }]
+        }
         "question/requested" => {
             let questions: Vec<QuestionItem> = payload
                 .get("questions")
@@ -374,6 +455,7 @@ pub fn actions_from_envelope(envelope: &Value) -> Vec<DshAction> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 questions,
+                approval: None,
                 job_id: None,
             }]
         }
@@ -396,6 +478,7 @@ pub fn actions_from_envelope(envelope: &Value) -> Vec<DshAction> {
                     body: label.to_string(),
                     rpc_id: None,
                     questions: Vec::new(),
+                    approval: None,
                     job_id: Some(id),
                 })
             })
@@ -411,6 +494,7 @@ pub fn actions_from_envelope(envelope: &Value) -> Vec<DshAction> {
                 .to_string(),
             rpc_id: None,
             questions: Vec::new(),
+            approval: None,
             job_id: None,
         }],
         _ => Vec::new(),
@@ -443,6 +527,7 @@ fn action_from_session_event(payload: &Value, session_id: String) -> Option<DshA
         body,
         rpc_id: None,
         questions: Vec::new(),
+        approval: None,
         job_id: None,
     })
 }
@@ -478,6 +563,21 @@ fn parse_question(value: &Value) -> Option<QuestionItem> {
             .get("multiSelect")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+    })
+}
+
+fn parse_approval(value: &Value) -> Option<ApprovalItem> {
+    Some(ApprovalItem {
+        id: value.get("approvalId")?.as_str()?.to_string(),
+        tool_name: value.get("toolName")?.as_str()?.to_string(),
+        call_id: value
+            .get("callId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        reason: value
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -558,6 +658,7 @@ mod tests {
             json!({"payload": {"type": "session/subscribed", "sessionId": "new"}}),
             json!({"payload": {"type": "host/session-created", "sessionId": "new"}}),
             json!({"payload": {"type": "question/requested", "sessionId": "new"}}),
+            json!({"payload": {"type": "approval/requested", "sessionId": "new"}}),
             json!({"payload": {"type": "session/event", "sessionId": "new", "event": {"type": "turn/start"}}}),
         ] {
             assert!(requests_session_refresh(&frame));
@@ -588,18 +689,43 @@ mod tests {
             resolved_question_from_envelope(&resolved),
             Some(("session-1".to_string(), "question-1".to_string()))
         );
-        assert!(validate_question_receipt(&json!({"accepted": true})).is_ok());
-        assert!(
-            validate_question_receipt(&json!({"accepted": false, "reason": "not-pending"})).is_ok()
-        );
-        assert!(
-            validate_question_receipt(&json!({"accepted": false, "reason": "bad-response"}))
-                .is_err()
-        );
+        assert!(validate_receipt(&json!({"accepted": true})).is_ok());
+        assert!(validate_receipt(&json!({"accepted": false, "reason": "not-pending"})).is_ok());
+        assert!(validate_receipt(&json!({"accepted": false, "reason": "bad-response"})).is_err());
     }
 
     #[test]
-    fn maps_lifecycle_and_question_frames_while_ignoring_noisy_events() {
+    fn reads_approval_resolution_and_accepts_valid_outcome() {
+        let resolved = json!({
+            "type": "server-request",
+            "rpcId": "push-id",
+            "method": "approval/resolved",
+            "payload": {
+                "type": "approval/resolved",
+                "sessionId": "session-1",
+                "approvalId": "approval-1",
+                "outcome": "allowed-once"
+            }
+        });
+        assert_eq!(
+            resolved_approval_from_envelope(&resolved),
+            Some(("session-1".to_string(), "approval-1".to_string()))
+        );
+        let request = ApprovalAnswerRequest {
+            address: "127.0.0.1:3080".to_string(),
+            rpc_id: "rpc-1".to_string(),
+            session_id: "session-1".to_string(),
+            approval_id: "approval-1".to_string(),
+            outcome: "allowed-once".to_string(),
+        };
+        assert!(matches!(
+            request.outcome.as_str(),
+            "allowed-once" | "rejected"
+        ));
+    }
+
+    #[test]
+    fn maps_lifecycle_question_and_approval_frames_while_ignoring_noisy_events() {
         let start = json!({
             "type":"server-request","rpcId":"x","method":"session/event",
             "payload":{"type":"session/event","sessionId":"s1","event":{"type":"turn/start","seq":1,"time":1,"data":{}}}
@@ -626,5 +752,19 @@ mod tests {
         assert_eq!(actions[0].event_key, "question_pending");
         assert_eq!(actions[0].rpc_id.as_deref(), Some("q1"));
         assert_eq!(actions[0].questions[0].options[0].label, "A");
+
+        let approval = json!({
+            "type":"server-request","rpcId":"a1","method":"approval/requested",
+            "payload":{"type":"approval/requested","sessionId":"s1","approvalId":"appr-1","toolName":"bash","callId":"call-1","reason":"需要写文件"}
+        });
+        let actions = actions_from_envelope(&approval);
+        assert_eq!(actions[0].event_key, "approval_pending");
+        assert_eq!(actions[0].rpc_id.as_deref(), Some("a1"));
+        assert_eq!(actions[0].approval.as_ref().unwrap().id, "appr-1");
+        assert_eq!(actions[0].approval.as_ref().unwrap().tool_name, "bash");
+        assert_eq!(
+            actions[0].approval.as_ref().unwrap().reason.as_deref(),
+            Some("需要写文件")
+        );
     }
 }

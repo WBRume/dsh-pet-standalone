@@ -11,6 +11,7 @@ const eventNames = {
   task_started: '认真开工中',
   task_completed: '做好啦',
   question_pending: '想问问你',
+  approval_pending: '需要你审批',
   agent_error: '呜哇，出错了',
   background_job_completed: '后台有好消息',
   session_binding: '我会看着这里',
@@ -200,13 +201,75 @@ async function submitAnswers() {
   }
 }
 
+function renderApproval() {
+  const form = byId('question-form')
+  form.replaceChildren()
+  const approval = payload.approval
+
+  const questionArea = document.createElement('div')
+  questionArea.className = 'question-area'
+  const box = document.createElement('div')
+  box.className = 'question question-enter'
+
+  const header = document.createElement('p')
+  header.className = 'question-header'
+  header.textContent = '人工审批'
+  box.append(header)
+
+  const legend = document.createElement('legend')
+  legend.textContent = `是否允许 ${approval.tool_name} 执行？`
+  box.append(legend)
+
+  const detail = document.createElement('p')
+  detail.className = 'question-detail'
+  detail.textContent = approval.reason || '该操作需要你的确认后才能继续'
+  box.append(detail)
+
+  questionArea.append(box)
+
+  const actions = document.createElement('div')
+  actions.className = 'question-actions'
+  actions.append(actionButton('拒绝', 'secondary', () => submitApproval('rejected')))
+  actions.append(actionButton('允许', 'primary', () => submitApproval('allowed-once')))
+
+  form.append(questionArea, actions)
+}
+
+async function submitApproval(outcome) {
+  const buttons = [...document.querySelectorAll('.question-button')]
+  buttons.forEach(button => { button.disabled = true })
+  byId('feedback').textContent = outcome === 'allowed-once' ? '正在允许…' : '正在拒绝…'
+  try {
+    await invoke('answer_approval', {
+      request: {
+        address: payload.address,
+        rpc_id: payload.rpc_id,
+        session_id: payload.session_id,
+        approval_id: payload.approval.id,
+        outcome,
+      },
+    })
+    byId('feedback').textContent = ''
+    await dismissBubble()
+  } catch (error) {
+    byId('feedback').textContent = String(error)
+    buttons.forEach(button => { button.disabled = false })
+  }
+}
+
 async function render() {
   clearTimeout(dismissTimer)
   payload = await invoke('get_bubble', { petId })
   if (!payload) return
 
   const isQuestion = payload.questions.length > 0 && Boolean(payload.rpc_id)
-  const requestKey = isQuestion ? `${payload.session_id}:${payload.rpc_id}` : ''
+  const isApproval = Boolean(payload.approval) && Boolean(payload.rpc_id)
+  const isInteractive = isQuestion || isApproval
+  const requestKey = isQuestion
+    ? `q:${payload.session_id}:${payload.rpc_id}`
+    : isApproval
+      ? `a:${payload.session_id}:${payload.rpc_id}:${payload.approval.id}`
+      : ''
   if (requestKey !== activeRequestKey) {
     activeRequestKey = requestKey
     currentQuestionIndex = 0
@@ -217,8 +280,8 @@ async function render() {
   byId('event-kind').textContent = eventNames[payload.event_key] || '悄悄告诉你'
   byId('title').textContent = payload.title
   byId('body').textContent = payload.body
-  byId('body').hidden = isQuestion || !payload.body
-  byId('close-bubble').hidden = !isQuestion
+  byId('body').hidden = isInteractive || !payload.body
+  byId('close-bubble').hidden = !isInteractive
   byId('feedback').textContent = ''
 
   const form = byId('question-form')
@@ -226,6 +289,8 @@ async function render() {
   form.onsubmit = event => event.preventDefault()
   if (isQuestion) {
     renderCurrentQuestion()
+  } else if (isApproval) {
+    renderApproval()
   } else {
     dismissTimer = setTimeout(dismissBubble, 4600)
   }

@@ -4,7 +4,7 @@ use serde::Serialize;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::config::{Config, EventMappings, RandomActionConfig};
-use crate::dsh::{self, QuestionAnswerRequest, SessionSummary};
+use crate::dsh::{self, ApprovalAnswerRequest, QuestionAnswerRequest, SessionSummary};
 use crate::runtime::{AppCommand, DshStatus, PetSessionBinding, SettingsUpdate, SharedBridge};
 
 #[derive(Serialize)]
@@ -113,6 +113,13 @@ pub async fn answer_question(request: QuestionAnswerRequest) -> Result<(), Strin
         .map_err(|error| format!("答案提交线程失败：{error}"))?
 }
 
+#[tauri::command]
+pub async fn answer_approval(request: ApprovalAnswerRequest) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || dsh::post_approval_answer(request))
+        .await
+        .map_err(|error| format!("审批提交线程失败：{error}"))?
+}
+
 pub fn show(handle: &tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = handle.get_webview_window("settings") {
         window.show().map_err(|error| error.to_string())?;
@@ -129,11 +136,12 @@ pub fn show(handle: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn mapping_pairs(mappings: &EventMappings) -> [(&'static str, &str); 5] {
+fn mapping_pairs(mappings: &EventMappings) -> [(&'static str, &str); 6] {
     [
         ("任务开始", &mappings.task_started),
         ("任务完成", &mappings.task_completed),
         ("待答问题", &mappings.question_pending),
+        ("待审批", &mappings.approval_pending),
         ("Agent 错误", &mappings.agent_error),
         ("后台任务完成", &mappings.background_job_completed),
     ]

@@ -4,6 +4,7 @@ const mappingMeta = [
   ['task_started', '任务开始', 'turn/start'],
   ['task_completed', '任务完成 / 回合结束', 'turn/end'],
   ['question_pending', '待答问题', 'question/requested'],
+  ['approval_pending', '待审批', 'approval/requested'],
   ['agent_error', 'Agent 错误', 'host/agent-error'],
   ['background_job_completed', '后台任务完成', 'session/jobs'],
 ]

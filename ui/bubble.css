@@ -64,6 +64,7 @@ h1 { margin: 0; color: #25345e; font-size: 16px; font-weight: 730; letter-spacin
 }
 
 :root[data-event="agent_error"] .event-mark { background: #c95f75; }
+:root[data-event="approval_pending"] .event-mark { background: #b1853c; }
 :root[data-event="task_completed"] .event-mark,
 :root[data-event="background_job_completed"] .event-mark { background: #5b9c8b; }
 

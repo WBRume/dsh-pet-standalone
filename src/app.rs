@@ -264,6 +264,11 @@ impl App {
                     {
                         self.resolve_question(&session_id, &rpc_id);
                     }
+                    if let Some((session_id, approval_id)) =
+                        crate::dsh::resolved_approval_from_envelope(&envelope)
+                    {
+                        self.resolve_approval(&session_id, &approval_id);
+                    }
                     if self.seed_background_job_baseline(&envelope) {
                         continue;
                     }
@@ -396,6 +401,7 @@ impl App {
                 body,
                 rpc_id: None,
                 questions: Vec::new(),
+                approval: None,
                 job_id: None,
             };
             let _ = crate::bubble::show(
@@ -535,6 +541,33 @@ impl App {
         }
     }
 
+    fn resolve_approval(&mut self, session_id: &str, approval_id: &str) {
+        let remove_pending_entry = self
+            .pending_auto_actions
+            .get_mut(session_id)
+            .map(|actions| {
+                actions.retain(|action| {
+                    action
+                        .approval
+                        .as_ref()
+                        .map_or(true, |approval| approval.id != approval_id)
+                });
+                actions.is_empty()
+            })
+            .unwrap_or(false);
+        if remove_pending_entry {
+            self.pending_auto_actions.remove(session_id);
+        }
+        if let Some(handle) = &self.app_handle {
+            let _ = crate::bubble::dismiss_approval(
+                handle,
+                &self.bubble_store,
+                session_id,
+                approval_id,
+            );
+        }
+    }
+
     fn present_dsh_action(&mut self, action: &DshAction, animation: &str, auto_only: bool) {
         let auto_session = self.auto_session_id.as_deref();
         let address = self.cfg.dsh.address.clone();
@@ -543,6 +576,7 @@ impl App {
             "task_started"
                 | "task_completed"
                 | "question_pending"
+                | "approval_pending"
                 | "agent_error"
                 | "background_job_completed"
         );

@@ -58,6 +58,7 @@ fn main() {
             settings::get_dsh_status,
             settings::save_settings,
             settings::answer_question,
+            settings::answer_approval,
             bubble::get_bubble,
             bubble::dismiss_bubble,
         ])
