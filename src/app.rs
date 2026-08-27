@@ -361,9 +361,14 @@ impl App {
                     .next()
                     .unwrap_or(&session.session_id);
                 let state = if session.running { "● " } else { "" };
+                let time = format_session_time(session.updated_at);
                 pet::SessionMenuEntry {
                     session_id: session.session_id.clone(),
-                    label: format!("{state}{} · {short_id}", truncate_menu_text(title, 26)),
+                    label: format!(
+                        "{state}{} · {short_id} · {time}",
+                        truncate_menu_text(title, 20)
+                    ),
+                    workspace: session.cwd.clone(),
                 }
             })
             .collect()
@@ -643,13 +648,42 @@ impl App {
     }
 }
 
-fn truncate_menu_text(value: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_menu_text(value: &str, max_chars: usize) -> String {
     let mut chars = value.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
         format!("{prefix}…")
     } else {
         prefix
+    }
+}
+
+/// 把 DSH 返回的 `updatedAt`（秒或毫秒时间戳）格式化为相对时间。
+fn format_session_time(updated_at: u64) -> String {
+    if updated_at == 0 {
+        return "未知时间".to_string();
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    // DSH 早期版本可能返回秒级时间戳；毫秒级时间戳远大于 100 亿。
+    let updated_ms = if updated_at >= 10_000_000_000 {
+        updated_at
+    } else {
+        updated_at.saturating_mul(1000)
+    };
+    let elapsed_secs = now_ms.saturating_sub(updated_ms) / 1000;
+
+    if elapsed_secs < 60 {
+        "刚刚".to_string()
+    } else if elapsed_secs < 3600 {
+        format!("{}分钟前", elapsed_secs / 60)
+    } else if elapsed_secs < 86400 {
+        format!("{}小时前", elapsed_secs / 3600)
+    } else {
+        format!("{}天前", elapsed_secs / 86400)
     }
 }
 
