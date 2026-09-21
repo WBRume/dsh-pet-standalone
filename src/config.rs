@@ -41,12 +41,16 @@ impl Default for PetConfig {
 pub struct DshConfig {
     /// DSH Web 服务监听地址，格式为 `host:port`。
     pub address: String,
+    /// DSH Web 进程令牌（`dsh web` 启动输出的 URL 中 `token=` 参数）。
+    /// Web 认证开启时必填；换取的会话 Cookie 在 DSH 重启后依然有效。
+    pub web_token: Option<String>,
 }
 
 impl Default for DshConfig {
     fn default() -> Self {
         Self {
             address: "127.0.0.1:3080".to_string(),
+            web_token: None,
         }
     }
 }
@@ -260,6 +264,9 @@ impl Config {
         if self.dsh.address.trim().is_empty() {
             self.dsh = DshConfig::default();
         }
+        if self.dsh.web_token.as_ref().is_some_and(|value| value.trim().is_empty()) {
+            self.dsh.web_token = None;
+        }
     }
 
     pub fn save(&self) {
@@ -302,6 +309,7 @@ mod tests {
         )
         .expect("legacy config parses");
         assert_eq!(file.dsh.address, "127.0.0.1:3080");
+        assert_eq!(file.dsh.web_token, None);
         assert_eq!(file.pets[0].session_id, None);
         assert_eq!(file.event_mappings.task_started, "深度思考碎碎念");
     }

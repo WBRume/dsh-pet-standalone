@@ -8,6 +8,7 @@ mod bubble;
 mod clip;
 mod config;
 mod dsh;
+mod dshauth;
 mod monitor;
 mod pet;
 mod role;
@@ -115,7 +116,14 @@ fn run_probe_if_requested() -> bool {
         eprintln!("用法: dsh-pet --dsh-probe host:port session-id");
         std::process::exit(2);
     };
-    match dsh::probe_session(address, session_id, std::time::Duration::from_secs(8)) {
+    // 认证令牌来自配置（设置页保存的 web_token）。
+    let token = config::Config::load().dsh.web_token;
+    match dsh::probe_session(
+        address,
+        token.as_deref(),
+        session_id,
+        std::time::Duration::from_secs(8),
+    ) {
         Ok(envelope) => {
             println!(
                 "{}",

@@ -4,6 +4,7 @@ use serde::Serialize;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::config::{Config, EventMappings, RandomActionConfig};
+use crate::dshauth;
 use crate::dsh::{self, ApprovalAnswerRequest, QuestionAnswerRequest, SessionSummary};
 use crate::runtime::{AppCommand, DshStatus, PetSessionBinding, SettingsUpdate, SharedBridge};
 
@@ -16,6 +17,7 @@ pub struct PetSettingsView {
 #[derive(Serialize)]
 pub struct SettingsPayload {
     pub address: String,
+    pub web_token: Option<String>,
     pub pets: Vec<PetSettingsView>,
     pub event_mappings: EventMappings,
     pub random_actions: RandomActionConfig,
@@ -28,6 +30,7 @@ pub fn get_settings() -> SettingsPayload {
     let animations = animations_for_character(&cfg.character);
     SettingsPayload {
         address: cfg.dsh.address,
+        web_token: cfg.dsh.web_token,
         pets: cfg
             .pets
             .iter()
@@ -44,10 +47,16 @@ pub fn get_settings() -> SettingsPayload {
 }
 
 #[tauri::command]
-pub async fn list_sessions(address: String) -> Result<Vec<SessionSummary>, String> {
-    tauri::async_runtime::spawn_blocking(move || dsh::fetch_sessions(&address))
-        .await
-        .map_err(|error| format!("会话刷新线程失败：{error}"))?
+pub async fn list_sessions(
+    address: String,
+    web_token: Option<String>,
+) -> Result<Vec<SessionSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let token = web_token.as_deref().and_then(dshauth::extract_token);
+        dsh::fetch_sessions_with_token(&address, token.as_deref())
+    })
+    .await
+    .map_err(|error| format!("会话刷新线程失败：{error}"))?
 }
 
 #[tauri::command]
@@ -78,6 +87,11 @@ pub fn save_settings(
     }
     let normalized = SettingsUpdate {
         address,
+        web_token: update
+            .web_token
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .and_then(|value| dshauth::extract_token(&value)),
         pet_sessions: update
             .pet_sessions
             .into_iter()

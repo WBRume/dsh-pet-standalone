@@ -41,7 +41,6 @@ pub struct App {
     auto_session_id: Option<String>,
     pending_auto_actions: HashMap<String, Vec<DshAction>>,
     completed_jobs: HashSet<String>,
-    jobs_baselined: HashSet<String>,
 }
 
 impl App {
@@ -85,7 +84,6 @@ impl App {
             auto_session_id: None,
             pending_auto_actions: HashMap::new(),
             completed_jobs: HashSet::new(),
-            jobs_baselined: HashSet::new(),
         };
         // 创建所有已保存的宠物（至少一只）
         let count = app.cfg.pets.len().max(1);
@@ -109,7 +107,11 @@ impl App {
     }
 
     pub fn start_dsh_listener(&self) {
-        crate::dsh::start_listener(self.cfg.dsh.address.clone(), self.bridge.clone());
+        crate::dsh::start_listener(
+            self.cfg.dsh.address.clone(),
+            self.cfg.dsh.web_token.clone(),
+            self.bridge.clone(),
+        );
     }
 
     /// 生成一只新桌宠。
@@ -259,15 +261,10 @@ impl App {
                         continue;
                     }
                     let _ = stream;
-                    if let Some((session_id, rpc_id)) =
-                        crate::dsh::resolved_question_from_envelope(&envelope)
-                    {
-                        self.resolve_question(&session_id, &rpc_id);
-                    }
-                    if let Some((session_id, approval_id)) =
-                        crate::dsh::resolved_approval_from_envelope(&envelope)
-                    {
-                        self.resolve_approval(&session_id, &approval_id);
+                    // 瀑布请求被其他客户端处理或撤回 → 收敛本端气泡。
+                    if let Some(event_id) = crate::dsh::cancelled_event_from_envelope(&envelope) {
+                        self.resolve_request(&event_id);
+                        continue;
                     }
                     if self.seed_background_job_baseline(&envelope) {
                         continue;
@@ -316,7 +313,12 @@ impl App {
 
     fn apply_settings(&mut self, update: crate::runtime::SettingsUpdate) {
         let address_changed = self.cfg.dsh.address != update.address;
+        let token_changed = self.cfg.dsh.web_token != update.web_token;
         self.cfg.dsh.address = update.address;
+        self.cfg.dsh.web_token = update
+            .web_token
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         self.cfg.event_mappings = update.event_mappings;
         self.cfg.random_actions = update.random_actions;
         for binding in update.pet_sessions {
@@ -334,12 +336,11 @@ impl App {
             );
         }
         self.cfg.save();
-        if address_changed {
+        if address_changed || token_changed {
             self.sessions.clear();
             self.auto_session_id = None;
             self.pending_auto_actions.clear();
             self.completed_jobs.clear();
-            self.jobs_baselined.clear();
             self.start_dsh_listener();
         }
     }
@@ -405,6 +406,7 @@ impl App {
                 title: "监听会话已切换".to_string(),
                 body,
                 rpc_id: None,
+                client_id: None,
                 questions: Vec::new(),
                 approval: None,
                 job_id: None,
@@ -420,8 +422,8 @@ impl App {
         }
     }
 
-    /// The first `session/jobs` frame after subscribing is a historical snapshot.
-    /// Remember its completed IDs without presenting them as newly finished work.
+    /// 控制流基线帧（`payload.baseline == true`）是历史快照：
+    /// 记录其中已完成任务 id，避免把旧任务当成新完成展示。返回 true 表示该帧已被消化。
     fn seed_background_job_baseline(&mut self, envelope: &serde_json::Value) -> bool {
         let Some(payload) = envelope.get("payload") else {
             return false;
@@ -429,10 +431,7 @@ impl App {
         if payload.get("type").and_then(serde_json::Value::as_str) != Some("session/jobs") {
             return false;
         }
-        let Some(session_id) = payload.get("sessionId").and_then(serde_json::Value::as_str) else {
-            return true;
-        };
-        if !self.jobs_baselined.insert(session_id.to_string()) {
+        if payload.get("baseline").and_then(serde_json::Value::as_bool) != Some(true) {
             return false;
         }
         if let Some(jobs) = payload.get("jobs").and_then(serde_json::Value::as_array) {
@@ -441,7 +440,7 @@ impl App {
                     continue;
                 }
                 if let Some(job_id) = job.get("id").and_then(serde_json::Value::as_str) {
-                    self.completed_jobs.insert(format!("{session_id}:{job_id}"));
+                    self.completed_jobs.insert(format!("{}:{job_id}", session_id_of(payload)));
                 }
             }
         }
@@ -529,47 +528,15 @@ impl App {
         }
     }
 
-    fn resolve_question(&mut self, session_id: &str, rpc_id: &str) {
-        let remove_pending_entry = self
-            .pending_auto_actions
-            .get_mut(session_id)
-            .map(|actions| {
-                actions.retain(|action| action.rpc_id.as_deref() != Some(rpc_id));
-                actions.is_empty()
-            })
-            .unwrap_or(false);
-        if remove_pending_entry {
-            self.pending_auto_actions.remove(session_id);
-        }
+    /// 瀑布请求在其他客户端被处理或撤回后，按 eventId 收敛
+    /// 缓冲的自动动作与已展示的气泡。
+    fn resolve_request(&mut self, event_id: &str) {
+        self.pending_auto_actions.retain(|_session_id, actions| {
+            actions.retain(|action| action.rpc_id.as_deref() != Some(event_id));
+            !actions.is_empty()
+        });
         if let Some(handle) = &self.app_handle {
-            let _ = crate::bubble::dismiss_question(handle, &self.bubble_store, session_id, rpc_id);
-        }
-    }
-
-    fn resolve_approval(&mut self, session_id: &str, approval_id: &str) {
-        let remove_pending_entry = self
-            .pending_auto_actions
-            .get_mut(session_id)
-            .map(|actions| {
-                actions.retain(|action| {
-                    action
-                        .approval
-                        .as_ref()
-                        .map_or(true, |approval| approval.id != approval_id)
-                });
-                actions.is_empty()
-            })
-            .unwrap_or(false);
-        if remove_pending_entry {
-            self.pending_auto_actions.remove(session_id);
-        }
-        if let Some(handle) = &self.app_handle {
-            let _ = crate::bubble::dismiss_approval(
-                handle,
-                &self.bubble_store,
-                session_id,
-                approval_id,
-            );
+            let _ = crate::bubble::dismiss_request(handle, &self.bubble_store, event_id);
         }
     }
 
@@ -656,6 +623,13 @@ pub(crate) fn truncate_menu_text(value: &str, max_chars: usize) -> String {
     } else {
         prefix
     }
+}
+
+fn session_id_of(payload: &serde_json::Value) -> &str {
+    payload
+        .get("sessionId")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
 }
 
 /// 把 DSH 返回的 `updatedAt`（秒或毫秒时间戳）格式化为相对时间。

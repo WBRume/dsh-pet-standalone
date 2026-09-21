@@ -1,12 +1,12 @@
 const invoke = window.__TAURI__.core.invoke
 
 const mappingMeta = [
-  ['task_started', '任务开始', 'turn/start'],
-  ['task_completed', '任务完成 / 回合结束', 'turn/end'],
-  ['question_pending', '待答问题', 'question/requested'],
-  ['approval_pending', '待审批', 'approval/requested'],
-  ['agent_error', 'Agent 错误', 'host/agent-error'],
-  ['background_job_completed', '后台任务完成', 'session/jobs'],
+  ['task_started', '任务开始', 'api-session/status → 运行中'],
+  ['task_completed', '任务完成 / 回合结束', 'api-session/status → 空闲'],
+  ['question_pending', '待答问题', 'user-questions/request'],
+  ['approval_pending', '待审批', 'approval/request'],
+  ['agent_error', 'Agent 错误', 'api-session/error'],
+  ['background_job_completed', '后台任务完成', 'session/control jobs'],
 ]
 
 let settings
@@ -78,7 +78,10 @@ async function refreshSessions() {
   feedback.className = ''
   feedback.textContent = '正在连接并读取会话…'
   try {
-    sessions = await invoke('list_sessions', { address: byId('address').value.trim() })
+    sessions = await invoke('list_sessions', {
+      address: byId('address').value.trim(),
+      webToken: byId('web-token').value.trim() || null,
+    })
     feedback.className = 'success'
     feedback.textContent = `连接成功，发现 ${sessions.length} 个会话`
     renderBindings()
@@ -129,6 +132,7 @@ async function save() {
   }))
   const update = {
     address: byId('address').value.trim(),
+    web_token: byId('web-token').value.trim() || null,
     pet_sessions: petSessions,
     event_mappings: eventMappings,
     random_actions: {
@@ -139,6 +143,7 @@ async function save() {
   try {
     await invoke('save_settings', { update })
     settings.address = update.address
+    settings.web_token = update.web_token
     settings.event_mappings = update.event_mappings
     settings.random_actions = update.random_actions
     settings.pets.forEach(pet => {
@@ -156,6 +161,7 @@ async function save() {
 async function init() {
   settings = await invoke('get_settings')
   byId('address').value = settings.address
+  byId('web-token').value = settings.web_token || ''
   byId('random-min').value = settings.random_actions.min_seconds
   byId('random-max').value = settings.random_actions.max_seconds
   renderBindings()

@@ -19,6 +19,7 @@ pub struct PetSessionBinding {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SettingsUpdate {
     pub address: String,
+    pub web_token: Option<String>,
     pub pet_sessions: Vec<PetSessionBinding>,
     pub event_mappings: EventMappings,
     pub random_actions: RandomActionConfig,

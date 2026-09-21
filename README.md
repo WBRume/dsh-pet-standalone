@@ -15,9 +15,10 @@
 - **多角色**：内置 shenshen 形象 + 支持外部扩展角色目录（exe 同目录或 `%APPDATA%/dsh-pet-standalone/characters/` 放 `<角色id>/videos/*.webm` 即可），右键/托盘菜单可随时切换角色
 - **动态动画分类**：按 `videos/` 子目录（`idle/turn/move/click/drag/random`）、`manifest.json`、文件名关键词自动分类；待机/转向支持多视频二级菜单
 - **多桌宠**：右键菜单「生成新桌宠」可创建多只，每只独立动画链/位置/朝向/大小/置顶；「删除此桌宠」移除当前，配置 `pets` 数组自动持久化，启动时全部恢复
-- **DSH 实时事件**：同时监听 `/api/events.mux` 与 `/api/events.host`，自动重连并从 `/api/session.list` 获取会话
+- **DSH 实时事件（当前浏览器协议）**：接入 DSH Web 的 `/api/remote.mux` WebSocket，订阅 `$events` 转发流（会话增删、运行状态、Agent 错误、待答问题/审批瀑布）与 `session/control` 控制流（后台任务、投影），会话列表走 `POST /api/session/list`，自动重连
+- **令牌认证适配**：DSH Web 默认开启令牌认证（`dsh web` 输出 `?token=…`）。在设置中粘贴一次完整 URL 或 token，桌宠即完成 `GET /?token=` → 303 `Set-Cookie` 的浏览器登录握手，之后所有请求携带会话 Cookie；Cookie 与地址绑定且在 `dsh web` 重启后依然有效，仅当认证失效（401）时才用已存令牌自动重新换取
 - **每宠独立会话**：每只桌宠可在右键“监听会话”中直接绑定不同 DSH 会话；“自动”会跟随当前工作目录下最近活跃的非空会话
-- **任务气泡**：任务开始、任务结束、Agent 错误、后台任务完成在桌宠上方提示；待答问题可直接选择或输入答案并提交给 DSH，审批请求可在气泡中直接允许/拒绝
+- **任务气泡**：任务开始、任务结束、Agent 错误、后台任务完成在桌宠上方提示；待答问题可直接选择或输入答案，审批请求可直接允许/拒绝——答复通过 `$events/result` 瀑布回执返回给 DSH
 - **事件动画映射**：任务开始/结束、问题、审批、错误和后台任务可在设置中选择当前角色的任意动画；高频 token/工具事件默认忽略
 - **随机动作时间**：可配置随机动作的最短与最长触发间隔
 - **动画链**：随机动作按配置时间窗触发，间隙自动循环待机 / 转向 / 移动，永不停止
@@ -42,10 +43,15 @@ cargo build --release
 # 运行（默认连接 127.0.0.1:3080）
 target/release/dsh-pet.exe
 
+# 首次使用：DSH Web 默认开启令牌认证。先运行 `dsh web`，把输出的
+# http://127.0.0.1:3080/?token=… 整行（或其中 token 参数）粘贴进
+# 桌宠设置 → 「认证令牌（token）」并保存；之后桌宠自动换取并
+# 复用会话 Cookie，DSH 重启无需重新粘贴。
+
 # 启动时直接打开设置窗口
 target/release/dsh-pet.exe --settings
 
-# 验证指定会话确实出现在 DSH mux 订阅基线中
+# 验证指定会话确实出现在 DSH 会话列表且事件流就绪（令牌读自已保存配置）
 target/release/dsh-pet.exe --dsh-probe 127.0.0.1:3080 <session-id>
 ```
 

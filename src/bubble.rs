@@ -20,7 +20,10 @@ pub struct BubblePayload {
     pub body: String,
     pub address: String,
     pub session_id: String,
-    pub rpc_id: Option<String>,
+    /// 瀑布请求的 eventId：答复与撤回的唯一关联 id。
+    pub event_id: Option<String>,
+    /// 下发该请求的 $events 客户端 id。
+    pub client_id: Option<String>,
     pub questions: Vec<QuestionItem>,
     pub approval: Option<ApprovalItem>,
 }
@@ -45,34 +48,19 @@ impl BubbleStore {
         }
     }
 
-    fn question_pet_ids(&self, session_id: &str, rpc_id: &str) -> Vec<usize> {
+    /// 找出展示着同一瀑布请求（eventId）的气泡。
+    fn request_pet_ids(&self, event_id: &str) -> Vec<usize> {
         self.0
             .lock()
             .map(|values| {
                 values
                     .iter()
                     .filter_map(|(pet_id, payload)| {
-                        (payload.session_id == session_id
-                            && payload.rpc_id.as_deref() == Some(rpc_id))
-                        .then_some(*pet_id)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn approval_pet_ids(&self, session_id: &str, approval_id: &str) -> Vec<usize> {
-        self.0
-            .lock()
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|(pet_id, payload)| {
-                        (payload.session_id == session_id
-                            && payload
+                        (payload.event_id.as_deref() == Some(event_id)
+                            || payload
                                 .approval
                                 .as_ref()
-                                .is_some_and(|approval| approval.id == approval_id))
+                                .is_some_and(|approval| approval.id == event_id))
                         .then_some(*pet_id)
                     })
                     .collect()
@@ -108,31 +96,14 @@ fn dismiss_pet(
     result
 }
 
-/// DSH 在任意客户端完成或取消问题后，关闭所有展示同一请求的桌宠气泡。
-pub fn dismiss_question(
+/// DSH 在任意客户端完成或撤回瀑布请求后，关闭所有展示同一请求的桌宠气泡。
+pub fn dismiss_request(
     handle: &tauri::AppHandle,
     store: &BubbleStore,
-    session_id: &str,
-    rpc_id: &str,
+    event_id: &str,
 ) -> Result<(), String> {
     let mut first_error = None;
-    for pet_id in store.question_pet_ids(session_id, rpc_id) {
-        if let Err(error) = dismiss_pet(handle, store, pet_id) {
-            first_error.get_or_insert(error);
-        }
-    }
-    first_error.map_or(Ok(()), Err)
-}
-
-/// DSH 在任意客户端完成或撤回审批后，关闭所有展示同一审批的桌宠气泡。
-pub fn dismiss_approval(
-    handle: &tauri::AppHandle,
-    store: &BubbleStore,
-    session_id: &str,
-    approval_id: &str,
-) -> Result<(), String> {
-    let mut first_error = None;
-    for pet_id in store.approval_pet_ids(session_id, approval_id) {
+    for pet_id in store.request_pet_ids(event_id) {
         if let Err(error) = dismiss_pet(handle, store, pet_id) {
             first_error.get_or_insert(error);
         }
@@ -148,6 +119,8 @@ pub fn show(
     address: &str,
     action: &DshAction,
 ) -> Result<(), String> {
+    // 交互气泡只要求瀑布事件 id；答复时的 $events 客户端 id 在提交时
+    // 优先取监听线程登记的当前值（断线重连后依然能答复）。
     let interactive =
         (!action.questions.is_empty() || action.approval.is_some()) && action.rpc_id.is_some();
     let (width, height) = bubble_size(interactive);
@@ -158,7 +131,8 @@ pub fn show(
         body: action.body.clone(),
         address: address.to_string(),
         session_id: action.session_id.clone(),
-        rpc_id: action.rpc_id.clone(),
+        event_id: action.rpc_id.clone(),
+        client_id: action.client_id.clone(),
         questions: action.questions.clone(),
         approval: action.approval.clone(),
     };
@@ -218,7 +192,7 @@ pub fn follow(
         return Ok(());
     }
     let interactive =
-        (!payload.questions.is_empty() || payload.approval.is_some()) && payload.rpc_id.is_some();
+        (!payload.questions.is_empty() || payload.approval.is_some()) && payload.event_id.is_some();
     let (width, height) = bubble_size(interactive);
     let (x, y) = bubble_position(pet_rect, width, height);
     window

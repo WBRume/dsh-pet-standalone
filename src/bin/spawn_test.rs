@@ -15,6 +15,8 @@ mod clip;
 mod config;
 #[path = "../dsh.rs"]
 mod dsh;
+#[path = "../dshauth.rs"]
+mod dshauth;
 #[path = "../monitor.rs"]
 mod monitor;
 #[path = "../pet.rs"]

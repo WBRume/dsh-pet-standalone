@@ -41,7 +41,7 @@
       <section class="section reveal delay-1" aria-labelledby="connection-title">
         <div class="section-heading">
           <div><span class="section-index">01</span><h3 id="connection-title">DSH 连接</h3></div>
-          <p>连接本机 Web 服务，同时监听 mux 与 host 两条事件流。</p>
+          <p>连接 DSH Web 服务，监听事件转发流与控制状态流。</p>
         </div>
         <div class="field-row connection-row">
           <label for="address">监听地址与端口</label>
@@ -50,6 +50,14 @@
             <button id="refresh-button" class="secondary" type="button">测试并刷新会话</button>
           </div>
           <small id="connection-feedback">格式：host:port</small>
+        </div>
+        <div class="field-row connection-row">
+          <label for="web-token">认证令牌（token）</label>
+          <div class="inline-control">
+            <input id="web-token" autocomplete="off" spellcheck="false" placeholder="粘贴 dsh web 输出的 URL 或 token">
+          </div>
+          <small>DSH Web 默认开启令牌认证：粘贴 `dsh web` 启动输出的完整 URL（或其中 token 参数）；
+            桌宠用它换取会话 Cookie，DSH 重启后仍有效，仅当认证失效时才需重新复制。</small>
         </div>
       </section>
 

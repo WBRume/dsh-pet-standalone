@@ -188,8 +188,8 @@ async function submitAnswers() {
     await invoke('answer_question', {
       request: {
         address: payload.address,
-        rpc_id: payload.rpc_id,
-        session_id: payload.session_id,
+        client_id: payload.client_id,
+        event_id: payload.event_id,
         answers: payload.questions.map(question => savedAnswers.get(question.id)),
       },
     })
@@ -243,9 +243,8 @@ async function submitApproval(outcome) {
     await invoke('answer_approval', {
       request: {
         address: payload.address,
-        rpc_id: payload.rpc_id,
-        session_id: payload.session_id,
-        approval_id: payload.approval.id,
+        client_id: payload.client_id,
+        event_id: payload.event_id,
         outcome,
       },
     })
@@ -262,13 +261,13 @@ async function render() {
   payload = await invoke('get_bubble', { petId })
   if (!payload) return
 
-  const isQuestion = payload.questions.length > 0 && Boolean(payload.rpc_id)
-  const isApproval = Boolean(payload.approval) && Boolean(payload.rpc_id)
+  const isQuestion = payload.questions.length > 0 && Boolean(payload.event_id)
+  const isApproval = Boolean(payload.approval) && Boolean(payload.event_id)
   const isInteractive = isQuestion || isApproval
   const requestKey = isQuestion
-    ? `q:${payload.session_id}:${payload.rpc_id}`
+    ? `q:${payload.session_id}:${payload.event_id}`
     : isApproval
-      ? `a:${payload.session_id}:${payload.rpc_id}:${payload.approval.id}`
+      ? `a:${payload.session_id}:${payload.event_id}:${payload.approval.id}`
       : ''
   if (requestKey !== activeRequestKey) {
     activeRequestKey = requestKey
