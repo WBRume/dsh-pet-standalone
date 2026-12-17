@@ -2,6 +2,8 @@
 #![allow(non_snake_case, clippy::too_many_arguments)]
 
 use std::ffi::c_void;
+#[path = "resample.rs"]
+mod resample;
 use windows_sys::Win32::{
     Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
     Graphics::Gdi::{
@@ -79,6 +81,7 @@ pub struct PetWindow {
     pub height: i32,
     bits: *mut u8,
     pub alpha: Vec<u8>,
+    scaler: resample::Scaler,
     content_bounds: (i32, i32, i32, i32),
 }
 
@@ -146,6 +149,7 @@ impl PetWindow {
             height: 1,
             bits: std::ptr::null_mut(),
             alpha: Vec::new(),
+            scaler: resample::Scaler::default(),
             content_bounds: (0, 0, 1, 1),
         };
         pet.resize(1, 1);
@@ -166,6 +170,7 @@ impl PetWindow {
                 DeleteObject(self.bmp as _);
             }
             self.bmp = 0;
+            self.bits = std::ptr::null_mut();
         }
         let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
         bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -258,24 +263,25 @@ impl PetWindow {
     }
 
     /// 渲染：把 src（sw×sh BGRA）缩放到窗口并 UpdateLayeredWindow。
-    pub fn present(&mut self, src: &[u8], sw: usize, sh: usize, mirror: bool) {
+    pub fn present(&mut self, src: &[u8], sw: usize, sh: usize, pad: usize, mirror: bool) {
         let dw = self.width as usize;
         let dh = self.height as usize;
-        if self.bits.is_null() || src.len() < sw * sh * 4 || dw == 0 || dh == 0 {
+        if self.bits.is_null() || sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh * 4
+        {
             return;
         }
         let stride = dw * 4;
         let visible_bounds = unsafe {
             let dst = std::slice::from_raw_parts_mut(self.bits, stride * dh);
-            scale_bgra(
+            self.scaler.scale(
                 src,
                 sw,
                 sh,
+                pad,
                 dst,
                 &mut self.alpha,
                 dw,
                 dh,
-                stride,
                 mirror,
                 32,
             )
@@ -403,52 +409,6 @@ mod tests {
         assert_eq!(padded_bounds(None, 8, 6, 1), None);
         assert_eq!(padded_bounds(Some((3, 3, 2, 4)), 8, 6, 1), None);
     }
-}
-
-/// BGRA 缩放 + 水平镜像。
-fn scale_bgra(
-    src: &[u8],
-    sw: usize,
-    sh: usize,
-    dst: &mut [u8],
-    alpha: &mut [u8],
-    dw: usize,
-    dh: usize,
-    dst_stride: usize,
-    mirror: bool,
-    alpha_threshold: u8,
-) -> Option<(usize, usize, usize, usize)> {
-    let mut left = dw;
-    let mut top = dh;
-    let mut right = 0usize;
-    let mut bottom = 0usize;
-    for y in 0..dh {
-        let sy = (y as u64 * sh as u64 / dh as u64) as usize;
-        let srow = sy * sw * 4;
-        let drow = y * dst_stride;
-        for x in 0..dw {
-            let sx = if mirror {
-                sw - 1 - (x as u64 * sw as u64 / dw as u64) as usize
-            } else {
-                (x as u64 * sw as u64 / dw as u64) as usize
-            };
-            let s = srow + sx * 4;
-            let d = drow + x * 4;
-            dst[d] = src[s];
-            dst[d + 1] = src[s + 1];
-            dst[d + 2] = src[s + 2];
-            dst[d + 3] = src[s + 3];
-            let pixel_alpha = src[s + 3];
-            alpha[y * dw + x] = pixel_alpha;
-            if pixel_alpha >= alpha_threshold {
-                left = left.min(x);
-                top = top.min(y);
-                right = right.max(x + 1);
-                bottom = bottom.max(y + 1);
-            }
-        }
-    }
-    (left < right && top < bottom).then_some((left, top, right, bottom))
 }
 
 /// 消息循环。

@@ -29,6 +29,8 @@
 - **动画链**：随机动作按配置时间窗触发，间隙自动循环待机 / 转向 / 移动，永不停止
 - **高分屏适配**：根据窗口所在显示器 DPI 动态计算物理尺寸，跨屏拖动时自动刷新
 - **透明窗口**：`UpdateLayeredWindow` 逐像素 alpha 合成，半透明边缘保留
+- **缩小抗锯齿**按屏幕像素覆盖的面积对预乘颜色和透明度一起采样。缩放比例或显示器 DPI 改变时自动更新采样权重，点击检测沿用缩放后的透明度。
+- **细节增强**在缩小后提高线条的局部明暗对比，限制亮边并保持透明度不变。强度随实际渲染尺寸调整，原始尺寸下自动关闭。
 - **鼠标穿透**：`WM_NCHITTEST` 按像素 alpha（<128 穿透），等效原版命中层
 - **点击回应**：待机时点击随机播 3 种回应动画
 - **拖拽**：`SetCapture` 捕获鼠标 + 全局坐标跟手，快速拖拽不丢事件
@@ -147,6 +149,7 @@ target/release/bundle/nsis/dsh-pet_<version>_x64-setup.exe
 ├── src/
 │   ├── main.rs         # 入口 + 托盘图标生成
 │   ├── win32.rs        # 纯 Win32 窗口（透明 + 穿透 + 渲染 + 消息循环）
+│   ├── resample.rs     # 面积采样、镜像、细节增强和透明度命中检测数据
 │   ├── app.rs          # 应用逻辑（多宠物 + 角色切换 + 菜单分发）
 │   ├── pet.rs          # 单只桌宠（状态机 + 交互 + 菜单）
 │   ├── role.rs         # 多角色目录 + 素材加载（内置/外部）
@@ -191,7 +194,7 @@ webm 文件 → EBML 解析（Segment/Tracks/Cluster）
   └─ BlockAdditions      → alpha VP9 灰度帧 → libvpx 解码 → alpha 平面
       (0x75A1 > BlockMore 0xA6 > BlockAdditional 0xA5)
                         → 合成 BGRA premultiplied（BT.601 limited）
-                        → 缩放 + 镜像 → UpdateLayeredWindow
+                        → 面积采样 + 镜像 → 亮度细节增强 → UpdateLayeredWindow
 ```
 
 ## 验证

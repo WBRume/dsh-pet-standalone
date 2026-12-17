@@ -77,7 +77,6 @@ pub struct Pet {
     pub no_move: bool,
     pub win_topmost: bool,
     pub visible: bool,
-    pub render_buf: Vec<u8>,
     pub anim_ended_fired: bool,
     decoded_frame_buf: Vec<u8>,
     event_animation_active: bool,
@@ -139,7 +138,6 @@ impl Pet {
             no_move: pc.no_move,
             win_topmost: pc.on_top,
             visible: true,
-            render_buf: vec![0u8; W * (H + 30) * 4],
             anim_ended_fired: false,
             decoded_frame_buf: Vec::with_capacity(W * H * 4),
             event_animation_active: false,
@@ -571,19 +569,9 @@ impl Pet {
         // 用解码帧的行数换算原画布的留白，保持不同分辨率下的比例。
         // 窗口已按档位和 DPI 缩放，源帧留白保持固定比例，避免放大后裁掉底部。
         let pad = (state::PAD * h as f64 / state::CANVAS_H).round() as usize;
-        let required = w * (h + pad) * 4;
-        if self.render_buf.len() != required {
-            self.render_buf.resize(required, 0);
-        }
-        let dst_h = self.render_buf.len() / (w * 4);
-        let start = pad.min(dst_h) * w * 4;
-        let len = (required - start).min(w * h * 4);
-        self.render_buf[..start].fill(0);
-        self.render_buf[start..start + len].copy_from_slice(&self.decoded_frame_buf[..len]);
-        self.render_buf[start + len..].fill(0);
         self.win.resize(dw, dh);
         self.win
-            .present(&self.render_buf, w, dst_h, self.facing_right);
+            .present(&self.decoded_frame_buf, w, h, pad, self.facing_right);
     }
 
     // ---------------- 交互（含 SetCapture 拖拽修复） ----------------
