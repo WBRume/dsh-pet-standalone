@@ -154,3 +154,12 @@ input:focus, select:focus, textarea:focus { border-color: #719582; box-shadow: 0
   main { padding-inline: 34px; }
   .section-heading { grid-template-columns: 1fr; gap: 8px; }
 }
+.toggle { display:flex; align-items:center; gap:8px; font-size:13px; color:#34423b; }
+.toggle input { width:16px; height:16px; accent-color:#294336; }
+.inline-control button { white-space:nowrap; }
+#oc-link-row { margin-top:16px; }
+#oc-link-row .inline-control { margin-top:8px; }
+#oc-feedback { margin-top:12px; }
+.connection-summary small { overflow-wrap:anywhere; }
+.topbar { position:sticky; top:0; z-index:3; background:#f4f1e9; padding-block:12px; margin-bottom:14px; }
+main { overflow:visible; padding-top:26px; }

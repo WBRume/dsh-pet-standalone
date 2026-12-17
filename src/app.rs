@@ -14,6 +14,7 @@ use windows_sys::Win32::{
 
 use crate::config::{Config, PetConfig};
 use crate::dsh::{DshAction, SessionSummary};
+use crate::opencode::{Event as OcEvent, PREFIX};
 use crate::pet::{self, Pet};
 use crate::role::{self, RoleAssets};
 use crate::runtime::{AppCommand, SharedBridge, WM_DSH_EVENT};
@@ -107,6 +108,10 @@ impl App {
     }
 
     pub fn start_dsh_listener(&self) {
+        if !self.cfg.dsh.enabled {
+            self.bridge.begin_generation("");
+            return;
+        }
         crate::dsh::start_listener(
             self.cfg.dsh.address.clone(),
             self.cfg.dsh.web_token.clone(),
@@ -252,6 +257,49 @@ impl App {
     fn drain_commands(&mut self) {
         while let Ok(command) = self.commands.try_recv() {
             match command {
+                AppCommand::OpenCode { generation, event } => {
+                    if !self.bridge.oc.current(generation) {
+                        continue;
+                    }
+                    match event {
+                        OcEvent::Reset => {
+                            self.clear_source(true);
+                        }
+                        OcEvent::Sessions(list) => self.apply_sessions(list, true),
+                        OcEvent::Resolved(id) => self.resolve_request(&id),
+                        OcEvent::Action(mut action) => {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as u64;
+                            let row = self
+                                .sessions
+                                .entry(action.session_id.clone())
+                                .or_insert_with(|| SessionSummary {
+                                    session_id: action.session_id.clone(),
+                                    title: Some("[OpenCode] 新会话".into()),
+                                    cwd: None,
+                                    running: false,
+                                    blank: false,
+                                    updated_at: now,
+                                });
+                            row.updated_at = now;
+                            if action.event_key != "background_job_completed" {
+                                row.running = matches!(
+                                    action.event_key.as_str(),
+                                    "task_started" | "approval_pending" | "question_pending"
+                                );
+                            }
+                            if action.approval.is_some() {
+                                if let Some(title) = &row.title {
+                                    action.title = title.clone();
+                                }
+                            }
+                            self.auto_session_id = Some(action.session_id.clone());
+                            self.dispatch_dsh_action(action);
+                        }
+                    }
+                }
                 AppCommand::DshFrame {
                     generation,
                     stream,
@@ -280,14 +328,38 @@ impl App {
                     if generation != self.bridge.generation() {
                         continue;
                     }
-                    self.apply_sessions(sessions);
+                    self.apply_sessions(sessions, false);
                 }
                 AppCommand::ApplySettings(update) => self.apply_settings(update),
             }
         }
     }
 
-    fn apply_sessions(&mut self, sessions: Vec<SessionSummary>) {
+    fn clear_source(&mut self, oc: bool) {
+        self.bubble_store.clear_pending(oc);
+        self.pending_auto_actions
+            .retain(|k, _| k.starts_with(PREFIX) != oc);
+        self.completed_jobs.retain(|k| k.starts_with(PREFIX) != oc);
+        if let Some(handle) = &self.app_handle {
+            for pet in &self.pets {
+                if let Some(id) = self
+                    .bubble_store
+                    .interactive(pet.id)
+                    .filter(|id| id.starts_with(PREFIX) == oc)
+                {
+                    let _ = crate::bubble::dismiss_request(handle, &self.bubble_store, &id);
+                }
+            }
+        }
+        self.apply_sessions(vec![], oc);
+    }
+
+    fn apply_sessions(&mut self, list: Vec<SessionSummary>, oc: bool) {
+        self.sessions.retain(|key, _| key.starts_with(PREFIX) != oc);
+        self.sessions
+            .extend(list.into_iter().map(|s| (s.session_id.clone(), s)));
+        let mut sessions: Vec<_> = self.sessions.values().collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         let cwd = std::env::current_dir()
             .ok()
             .map(|path| path.to_string_lossy().to_string());
@@ -304,15 +376,13 @@ impl App {
             })
             .or_else(|| sessions.iter().find(|session| !session.blank))
             .map(|session| session.session_id.clone());
-        self.sessions = sessions
-            .into_iter()
-            .map(|session| (session.session_id.clone(), session))
-            .collect();
         self.replay_pending_auto_actions();
     }
 
     fn apply_settings(&mut self, update: crate::runtime::SettingsUpdate) {
-        let address_changed = self.cfg.dsh.address != update.address;
+        let address_changed =
+            self.cfg.dsh.address != update.address || self.cfg.dsh.enabled != update.dsh_enabled;
+        self.cfg.dsh.enabled = update.dsh_enabled;
         let token_changed = self.cfg.dsh.web_token != update.web_token;
         self.cfg.dsh.address = update.address;
         self.cfg.dsh.web_token = update
@@ -337,10 +407,7 @@ impl App {
         }
         self.cfg.save();
         if address_changed || token_changed {
-            self.sessions.clear();
-            self.auto_session_id = None;
-            self.pending_auto_actions.clear();
-            self.completed_jobs.clear();
+            self.clear_source(false);
             self.start_dsh_listener();
         }
     }
@@ -380,7 +447,7 @@ impl App {
             return;
         };
         let (session_id, body) = if cmd == pet::MID_SESSION_AUTO {
-            (None, "自动跟随当前目录最近活跃的会话".to_string())
+            (None, "自动跟随最近活跃的会话".to_string())
         } else {
             let Some(entry) = cmd
                 .checked_sub(pet::MID_SESSION_BASE)
@@ -440,7 +507,8 @@ impl App {
                     continue;
                 }
                 if let Some(job_id) = job.get("id").and_then(serde_json::Value::as_str) {
-                    self.completed_jobs.insert(format!("{}:{job_id}", session_id_of(payload)));
+                    self.completed_jobs
+                        .insert(format!("{}:{job_id}", session_id_of(payload)));
                 }
             }
         }

@@ -12,16 +12,20 @@
     <aside class="rail">
       <div class="brand-mark" aria-hidden="true"><span></span><span></span></div>
       <div>
-        <p class="eyebrow">DSH COMPANION</p>
+        <p class="eyebrow">DSH WEB / OPENCODE</p>
         <h1>dsh-pet</h1>
         <p class="rail-copy">让每一只桌宠，跟上正在发生的任务。</p>
       </div>
       <div class="connection-summary" aria-live="polite">
         <span id="status-dot" class="status-dot"></span>
         <div>
-          <strong id="status-label">正在连接</strong>
+          <strong id="status-label">DSH Web</strong>
           <small id="status-detail">等待 DSH 事件流</small>
         </div>
+      </div>
+      <div class="connection-summary" aria-live="polite">
+        <span id="oc-dot" class="status-dot"></span>
+        <div><strong id="oc-label">OpenCode</strong><small id="oc-detail">读取配对状态…</small></div>
       </div>
       <p class="rail-foot">设置会保存在本机，不会上传会话内容。</p>
     </aside>
@@ -38,11 +42,33 @@
         </div>
       </header>
 
+      <section class="section reveal delay-1" aria-labelledby="oc-title">
+        <div class="section-heading">
+          <div><span class="section-index">01</span><h3 id="oc-title">OpenCode</h3></div>
+          <p>连接本机 OpenCode 2.x，在桌宠上回答问题和审批。配对立即生效。</p>
+        </div>
+        <div class="field-row">
+          <div class="inline-control">
+            <button id="oc-pair" class="primary" type="button">自动配对</button>
+            <button id="oc-manual" class="secondary" type="button" aria-expanded="false">使用配对链接</button>
+            <button id="oc-forget" class="secondary" type="button" hidden>断开并忘记</button>
+          </div>
+          <div id="oc-link-row" hidden>
+            <label for="oc-link">运行 <code>opencode pair</code>，粘贴未使用的本机链接</label>
+            <div class="inline-control">
+              <input id="oc-link" type="password" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:…/auth/connect/…">
+              <button id="oc-connect" class="primary" type="button">连接</button>
+            </div>
+          </div>
+          <small id="oc-feedback" role="status">配对令牌仅保存在本机 Windows 凭据管理器中。</small>
+        </div>
+      </section>
       <section class="section reveal delay-1" aria-labelledby="connection-title">
         <div class="section-heading">
-          <div><span class="section-index">01</span><h3 id="connection-title">DSH 连接</h3></div>
-          <p>连接 DSH Web 服务，监听事件转发流与控制状态流。</p>
+          <div><span class="section-index">02</span><h3 id="connection-title">DSH Web</h3></div>
+          <label class="toggle"><input id="dsh-enabled" type="checkbox">启用 dsh web 监听</label>
         </div>
+        <div id="dsh-fields">
         <div class="field-row connection-row">
           <label for="address">监听地址与端口</label>
           <div class="inline-control">
@@ -54,24 +80,24 @@
         <div class="field-row connection-row">
           <label for="web-token">认证令牌（token）</label>
           <div class="inline-control">
-            <input id="web-token" autocomplete="off" spellcheck="false" placeholder="粘贴 dsh web 输出的 URL 或 token">
+            <input id="web-token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 dsh web 输出的 URL 或 token">
           </div>
-          <small>DSH Web 默认开启令牌认证：粘贴 `dsh web` 启动输出的完整 URL（或其中 token 参数）；
-            桌宠用它换取会话 Cookie，DSH 重启后仍有效，仅当认证失效时才需重新复制。</small>
+          <small>粘贴 <code>dsh web</code> 启动时输出的 URL 或令牌。仅支持 Web 服务。</small>
+        </div>
         </div>
       </section>
 
       <section class="section reveal delay-2" aria-labelledby="sessions-title">
         <div class="section-heading">
-          <div><span class="section-index">02</span><h3 id="sessions-title">桌宠与会话</h3></div>
-          <p>每只桌宠可绑定不同会话；“自动”会选择当前目录最近活跃的会话。</p>
+          <div><span class="section-index">03</span><h3 id="sessions-title">桌宠与会话</h3></div>
+          <p>按来源绑定会话，或自动跟随最近活跃的会话。</p>
         </div>
         <div id="pet-bindings" class="binding-list" aria-live="polite"></div>
       </section>
 
       <section class="section reveal delay-3" aria-labelledby="mapping-title">
         <div class="section-heading">
-          <div><span class="section-index">03</span><h3 id="mapping-title">事件与动画</h3></div>
+          <div><span class="section-index">04</span><h3 id="mapping-title">事件与动画</h3></div>
           <p>只保留关键状态事件，避免 token 输出和工具调用造成频繁打断。</p>
         </div>
         <div id="mapping-list" class="mapping-list"></div>
@@ -79,7 +105,7 @@
 
       <section class="section reveal delay-4" aria-labelledby="random-title">
         <div class="section-heading">
-          <div><span class="section-index">04</span><h3 id="random-title">随机动作</h3></div>
+          <div><span class="section-index">05</span><h3 id="random-title">随机动作</h3></div>
           <p>特殊随机动作在这个时间窗内触发，其余时间保持待机、转向与移动。</p>
         </div>
         <div class="interval-grid">

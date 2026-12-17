@@ -19,10 +19,10 @@ const eventNames = {
 
 const byId = id => document.getElementById(id)
 
-async function dismissBubble() {
+async function dismissBubble(eventId = payload?.event_id) {
   clearTimeout(dismissTimer)
   try {
-    await invoke('dismiss_bubble', { petId })
+    await invoke('dismiss_bubble', { petId, eventId: eventId || null })
   } catch (error) {
     byId('feedback').textContent = String(error)
   }
@@ -34,9 +34,9 @@ function choiceInput(question, option, index, answer) {
   const input = document.createElement('input')
   input.type = question.multi_select ? 'checkbox' : 'radio'
   input.name = `question-${question.id}`
-  input.value = option.label
+  input.value = question.field?.options?.[index]?.value ?? option.label
   input.id = `q-${question.id}-${index}`
-  input.checked = answer.selected.includes(option.label)
+  input.checked = answer.selected.includes(input.value)
   const text = document.createElement('span')
   text.textContent = option.label
   if (option.description) {
@@ -76,8 +76,9 @@ function renderQuestion(question, answer) {
     fieldset.append(choiceInput(question, item, index, answer))
   })
 
+  if (question.field && question.options.length && !question.field.custom) return fieldset
   const custom = document.createElement('textarea')
-  custom.placeholder = question.options.length ? '或输入其他答案' : '输入你的回答'
+  custom.placeholder = question.field?.placeholder || (question.options.length ? '或输入其他答案' : '输入你的回答')
   custom.dataset.custom = question.id
   custom.value = answer.custom || ''
   if (!question.multi_select) {
@@ -108,7 +109,7 @@ function readCurrentAnswer() {
   return {
     id: fieldset.dataset.questionId,
     selected: [...fieldset.querySelectorAll('input:checked')].map(input => input.value),
-    custom: fieldset.querySelector('textarea').value.trim() || null,
+    custom: fieldset.querySelector('textarea')?.value.trim() || null,
   }
 }
 
@@ -118,7 +119,8 @@ function hasAnswer(answer) {
 
 function saveCurrentAnswer(required) {
   const answer = readCurrentAnswer()
-  if (required && !hasAnswer(answer)) {
+  const field = payload.questions[currentQuestionIndex].field
+  if (required && (!field || field.required) && !hasAnswer(answer)) {
     byId('feedback').textContent = '请选择或填写回答'
     return false
   }
@@ -126,6 +128,29 @@ function saveCurrentAnswer(required) {
   else savedAnswers.delete(answer.id)
   byId('feedback').textContent = ''
   return true
+}
+
+function visibleIndexes() {
+  const values = new Map()
+  const indexes = []
+  payload.questions.forEach((q, i) => {
+    const f = q.field
+    if (f?.when?.some(rule => {
+      if (!values.has(rule.key)) return true
+      const val = values.get(rule.key)
+      const match = Array.isArray(val) ? val.includes(rule.value) : val === rule.value
+      return rule.op === 'eq' ? !match : match
+    })) return
+    indexes.push(i)
+    const answer = savedAnswers.get(q.id)
+    if (!answer) return
+    const choices = [...answer.selected, ...(answer.custom ? [answer.custom] : [])]
+    const one = choices[0]
+    const value = q.multi_select ? choices : f?.type === 'boolean' ? one === 'true'
+      : ['integer', 'number'].includes(f?.type) ? Number(one) : one
+    values.set(q.id, value)
+  })
+  return indexes
 }
 
 function actionButton(label, kind, onClick) {
@@ -145,9 +170,7 @@ function renderCurrentQuestion() {
   const progress = document.createElement('div')
   progress.className = 'question-progress'
   const progressText = document.createElement('span')
-  progressText.textContent = `问题 ${currentQuestionIndex + 1} / ${payload.questions.length}`
   const progressTrack = document.createElement('i')
-  progressTrack.style.setProperty('--progress', `${((currentQuestionIndex + 1) / payload.questions.length) * 100}%`)
   progress.append(progressText, progressTrack)
 
   const questionArea = document.createElement('div')
@@ -159,28 +182,46 @@ function renderCurrentQuestion() {
   if (currentQuestionIndex > 0) {
     actions.append(actionButton('上一题', 'secondary', () => {
       saveCurrentAnswer(false)
-      currentQuestionIndex -= 1
+      currentQuestionIndex = visibleIndexes().filter(i => i < currentQuestionIndex).at(-1) ?? 0
       renderCurrentQuestion()
     }))
   } else {
     actions.append(document.createElement('span'))
   }
 
-  const isLast = currentQuestionIndex === payload.questions.length - 1
-  actions.append(actionButton(isLast ? '提交回答' : '下一题', 'primary', async () => {
+  const advance = actionButton('下一题', 'primary', async () => {
     if (!saveCurrentAnswer(true)) return
-    if (!isLast) {
-      currentQuestionIndex += 1
+    const next = visibleIndexes().find(i => i > currentQuestionIndex)
+    if (next !== undefined) {
+      currentQuestionIndex = next
       renderCurrentQuestion()
       return
     }
     await submitAnswers()
-  }))
+  })
 
+  actions.append(advance)
   form.append(progress, questionArea, actions)
+  const updateProgress = () => {
+    const indexes = visibleIndexes()
+    const step = indexes.indexOf(currentQuestionIndex) + 1
+    progressText.textContent = `问题 ${step} / ${indexes.length}`
+    progressTrack.style.setProperty('--progress', `${step / indexes.length * 100}%`)
+    advance.textContent = step === indexes.length ? '提交回答' : '下一题'
+  }
+  if (question.field) {
+    const onChange = () => {
+      saveCurrentAnswer(false)
+      updateProgress()
+    }
+    questionArea.addEventListener('input', onChange)
+    questionArea.addEventListener('change', onChange)
+  }
+  updateProgress()
 }
 
 async function submitAnswers() {
+  const requestId = payload.event_id
   const buttons = [...document.querySelectorAll('.question-button')]
   buttons.forEach(button => { button.disabled = true })
   byId('feedback').textContent = '正在提交…'
@@ -190,11 +231,11 @@ async function submitAnswers() {
         address: payload.address,
         client_id: payload.client_id,
         event_id: payload.event_id,
-        answers: payload.questions.map(question => savedAnswers.get(question.id)),
+        answers: visibleIndexes().map(i => savedAnswers.get(payload.questions[i].id) || emptyAnswer(payload.questions[i])),
       },
     })
     byId('feedback').textContent = ''
-    await dismissBubble()
+    await dismissBubble(requestId)
   } catch (error) {
     byId('feedback').textContent = String(error)
     buttons.forEach(button => { button.disabled = false })
@@ -213,7 +254,7 @@ function renderApproval() {
 
   const header = document.createElement('p')
   header.className = 'question-header'
-  header.textContent = '人工审批'
+  header.textContent = payload.session_id.startsWith('oc:') ? 'OpenCode · 仅本次' : '人工审批'
   box.append(header)
 
   const legend = document.createElement('legend')
@@ -230,12 +271,13 @@ function renderApproval() {
   const actions = document.createElement('div')
   actions.className = 'question-actions'
   actions.append(actionButton('拒绝', 'secondary', () => submitApproval('rejected')))
-  actions.append(actionButton('允许', 'primary', () => submitApproval('allowed-once')))
+  actions.append(actionButton('允许一次', 'primary', () => submitApproval('allowed-once')))
 
   form.append(questionArea, actions)
 }
 
 async function submitApproval(outcome) {
+  const requestId = payload.event_id
   const buttons = [...document.querySelectorAll('.question-button')]
   buttons.forEach(button => { button.disabled = true })
   byId('feedback').textContent = outcome === 'allowed-once' ? '正在允许…' : '正在拒绝…'
@@ -249,7 +291,7 @@ async function submitApproval(outcome) {
       },
     })
     byId('feedback').textContent = ''
-    await dismissBubble()
+    await dismissBubble(requestId)
   } catch (error) {
     byId('feedback').textContent = String(error)
     buttons.forEach(button => { button.disabled = false })
@@ -278,6 +320,7 @@ async function render() {
   document.documentElement.dataset.event = payload.event_key
   byId('event-kind').textContent = eventNames[payload.event_key] || '悄悄告诉你'
   byId('title').textContent = payload.title
+  byId('title').title = payload.title
   byId('body').textContent = payload.body
   byId('body').hidden = isInteractive || !payload.body
   byId('close-bubble').hidden = !isInteractive
@@ -291,10 +334,10 @@ async function render() {
   } else if (isApproval) {
     renderApproval()
   } else {
-    dismissTimer = setTimeout(dismissBubble, 4600)
+    dismissTimer = setTimeout(() => dismissBubble(null), 4600)
   }
 }
 
-byId('close-bubble').addEventListener('click', dismissBubble)
+byId('close-bubble').addEventListener('click', () => dismissBubble())
 window.addEventListener('dsh-bubble-refresh', render)
 render()

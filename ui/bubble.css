@@ -35,6 +35,8 @@ body { display: flex; align-items: flex-end; padding: 8px 8px 22px; }
 .bubble-close:hover { color: #354a7f; background: #e8eefc; }
 .bubble-close:focus-visible { outline: 2px solid #7188c6; outline-offset: 1px; }
 .bubble-head { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding-right: 20px; }
+.bubble-head > div { min-width: 0; }
+.bubble-head h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .event-mark {
   width: 15px;
   height: 15px;
@@ -103,3 +105,6 @@ textarea:focus { border-color: #7188c6; outline: 2px solid #e0e7f8; }
 @media (prefers-reduced-motion: reduce) {
   .bubble, .event-mark, .question-enter { animation: none; }
 }
+.question-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.question { min-inline-size: 0; }
+.question legend { overflow-wrap: anywhere; }

@@ -29,9 +29,21 @@ pub struct BubblePayload {
 }
 
 #[derive(Clone, Default)]
-pub struct BubbleStore(Arc<Mutex<HashMap<usize, BubblePayload>>>);
+pub struct BubbleStore(
+    Arc<Mutex<HashMap<usize, BubblePayload>>>,
+    Arc<Mutex<std::collections::VecDeque<BubblePayload>>>,
+);
 
 impl BubbleStore {
+    pub fn clear_pending(&self, oc: bool) {
+        self.1
+            .lock()
+            .unwrap()
+            .retain(|p| p.session_id.starts_with(crate::opencode::PREFIX) != oc);
+    }
+    pub fn interactive(&self, pet_id: usize) -> Option<String> {
+        self.get(pet_id).and_then(|p| p.event_id)
+    }
     fn set(&self, payload: BubblePayload) {
         if let Ok(mut values) = self.0.lock() {
             values.insert(payload.pet_id, payload);
@@ -77,9 +89,13 @@ pub fn get_bubble(pet_id: usize, store: tauri::State<'_, BubbleStore>) -> Option
 #[tauri::command]
 pub fn dismiss_bubble(
     pet_id: usize,
+    event_id: Option<String>,
     handle: tauri::AppHandle,
     store: tauri::State<'_, BubbleStore>,
 ) -> Result<(), String> {
+    if store.interactive(pet_id) != event_id {
+        return Ok(());
+    }
     dismiss_pet(&handle, &store, pet_id)
 }
 
@@ -88,6 +104,20 @@ fn dismiss_pet(
     store: &BubbleStore,
     pet_id: usize,
 ) -> Result<(), String> {
+    let next = {
+        let mut queue = store.1.lock().unwrap();
+        queue
+            .iter()
+            .position(|p| p.pet_id == pet_id)
+            .and_then(|index| queue.remove(index))
+    };
+    if let Some(payload) = next {
+        store.set(payload);
+        if let Some(window) = handle.get_webview_window(&format!("bubble-{pet_id}")) {
+            let _ = window.eval("window.dispatchEvent(new Event('dsh-bubble-refresh'))");
+        }
+        return Ok(());
+    }
     let result = handle
         .get_webview_window(&format!("bubble-{pet_id}"))
         .map(|window| window.hide().map_err(|error| error.to_string()))
@@ -102,6 +132,11 @@ pub fn dismiss_request(
     store: &BubbleStore,
     event_id: &str,
 ) -> Result<(), String> {
+    store
+        .1
+        .lock()
+        .unwrap()
+        .retain(|p| p.event_id.as_deref() != Some(event_id));
     let mut first_error = None;
     for pet_id in store.request_pet_ids(event_id) {
         if let Err(error) = dismiss_pet(handle, store, pet_id) {
@@ -123,6 +158,9 @@ pub fn show(
     // 优先取监听线程登记的当前值（断线重连后依然能答复）。
     let interactive =
         (!action.questions.is_empty() || action.approval.is_some()) && action.rpc_id.is_some();
+    if !interactive && store.interactive(pet_id).is_some() {
+        return Ok(());
+    }
     let (width, height) = bubble_size(interactive);
     let payload = BubblePayload {
         pet_id,
@@ -136,6 +174,17 @@ pub fn show(
         questions: action.questions.clone(),
         approval: action.approval.clone(),
     };
+    if let Some(current) = store.interactive(pet_id) {
+        let mut queue = store.1.lock().unwrap();
+        if payload.event_id.as_deref() != Some(&current)
+            && !queue
+                .iter()
+                .any(|p| p.pet_id == pet_id && p.event_id == payload.event_id)
+        {
+            queue.push_back(payload);
+        }
+        return Ok(());
+    }
     store.set(payload);
 
     let label = format!("bubble-{pet_id}");

@@ -19,6 +19,8 @@ mod dsh;
 mod dshauth;
 #[path = "../monitor.rs"]
 mod monitor;
+#[path = "../opencode/mod.rs"]
+mod opencode;
 #[path = "../pet.rs"]
 mod pet;
 #[path = "../role.rs"]

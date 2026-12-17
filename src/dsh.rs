@@ -51,6 +51,8 @@ pub struct QuestionOption {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QuestionItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<Value>,
     pub id: String,
     pub question: String,
     pub header: Option<String>,
@@ -717,6 +719,7 @@ fn action_from_session_event(payload: &Value, session_id: String) -> Option<DshA
 
 fn parse_question(value: &Value) -> Option<QuestionItem> {
     Some(QuestionItem {
+        field: None,
         id: value.get("id")?.as_str()?.to_string(),
         question: value.get("question")?.as_str()?.to_string(),
         header: value

@@ -2,7 +2,7 @@
 
 把 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 插件里的桌宠重构为**单 exe 桌面宠物**，
 桌宠主体继续使用 **Rust + Win32 原生 API**，并由 **Tauri 2** 承载设置页和任务气泡；程序直接解码
-51 段 2560×1440、48 fps 的透明 WebM（VP9 + alpha），同时接入 DeepSeek Harness（DSH）本地事件流。
+51 段 2560×1440、48 fps 的透明 WebM（VP9 + alpha），支持 OpenCode 和 DeepSeek Harness（DSH）Web 的本地事件流。
 
 内置动画由原视频离线超分、补帧和去绿边制成。48 段使用[上游 720p 源片](https://github.com/PC2005-cloud/dsh-pet/releases/tag/assets-videos)，
 「中秋赏月吃月饼」「小幅度原地 360 度旋转展示」「被落叶淹没」使用本项目原版 WebM，以保留原有动作。
@@ -21,8 +21,9 @@
 - **多桌宠**：右键菜单「生成新桌宠」可创建多只，每只独立动画链/位置/朝向/大小/置顶；「删除此桌宠」移除当前，配置 `pets` 数组自动持久化，启动时全部恢复
 - **DSH 实时事件（当前浏览器协议）**：接入 DSH Web 的 `/api/remote.mux` WebSocket，订阅 `$events` 转发流（会话增删、运行状态、Agent 错误、待答问题/审批瀑布）与 `session/control` 控制流（后台任务、投影），会话列表走 `POST /api/session/list`，自动重连
 - **令牌认证适配**：DSH Web 默认开启令牌认证（`dsh web` 输出 `?token=…`）。在设置中粘贴一次完整 URL 或 token，桌宠即完成 `GET /?token=` → 303 `Set-Cookie` 的浏览器登录握手，之后所有请求携带会话 Cookie；Cookie 与地址绑定且在 `dsh web` 重启后依然有效，仅当认证失效（401）时才用已存令牌自动重新换取
-- **每宠独立会话**：每只桌宠可在右键“监听会话”中直接绑定不同 DSH 会话；“自动”会跟随当前工作目录下最近活跃的非空会话
-- **任务气泡**：任务开始、任务结束、Agent 错误、后台任务完成在桌宠上方提示；待答问题可直接选择或输入答案，审批请求可直接允许/拒绝——答复通过 `$events/result` 瀑布回执返回给 DSH
+- **OpenCode 配对**使用本机 [OpenCode 官方配对流程](https://opencode.ai/docs/cli/web) 和 [2.5.1 API](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/protocol/openapi.json)。桌宠通过 HTTP 读取会话和提交答复，通过 SSE 监听事件，无需读取 SQLite 数据库。
+- **每宠独立会话**支持分别绑定 OpenCode 或 DSH Web 会话。自动模式优先选择当前目录的活跃会话，收到新的 OpenCode 任务或交互请求时会跟随该会话。
+- **任务气泡**显示任务开始、结束、错误和后台作业完成。可直接回答问题、允许一次或拒绝审批。多个交互请求依次展示，在其他客户端已处理的请求会自动收起。
 - **事件动画映射**：任务开始/结束、问题、审批、错误和后台任务可在设置中选择当前角色的任意动画；高频 token/工具事件默认忽略
 - **随机动作时间**：可配置随机动作的最短与最长触发间隔
 - **动画链**：随机动作按配置时间窗触发，间隙自动循环待机 / 转向 / 移动，永不停止
@@ -58,6 +59,20 @@ target/release/dsh-pet.exe --settings
 
 # 验证指定会话确实出现在 DSH 会话列表且事件流就绪（令牌读自已保存配置）
 target/release/dsh-pet.exe --dsh-probe 127.0.0.1:3080 <session-id>
+```
+
+## 连接 OpenCode
+
+1. 启动本机 OpenCode，右键桌宠进入「设置」，在 OpenCode 区域点击「自动配对」。桌宠优先调用随 OpenCode 安装的 CLI，执行 `opencode pair`。也可以选「使用配对链接」，粘贴该命令生成的未使用本机链接。
+2. 状态显示「监听中」后，在「监听会话」中选择带有 `[OpenCode]` 的目标并保存。只用 OpenCode 时，可以取消勾选「启用 dsh web 监听」。DSH 只支持 `dsh web` 启动模式，无需安装 Desktop 扩展。
+3. 气泡支持单选、多选、文本、布尔值和数字，以及按前面答案显示的条件问题。含隐藏字段或外部确认步骤的表单会提示回到 OpenCode 处理。
+
+配对立即生效，OpenCode 令牌保存在当前用户的 Windows 凭据管理器中。下次启动会自动连接。「断开并忘记」会停止桌宠监听并删除本机保存的配对凭据。
+
+命令行也可用 `dsh-pet.exe --opencode-pair` 配对，或用 `dsh-pet.exe --opencode-probe` 验证已保存的凭据、会话列表和事件流。发布版可在 PowerShell 中检查退出码，0 表示通过。
+
+```powershell
+(Start-Process .\target\release\dsh-pet.exe -ArgumentList '--opencode-probe' -Wait -PassThru).ExitCode
 ```
 
 ## 构建 libvpx 静态库（首次）
@@ -136,6 +151,7 @@ target/release/bundle/nsis/dsh-pet_<version>_x64-setup.exe
 │   ├── pet.rs          # 单只桌宠（状态机 + 交互 + 菜单）
 │   ├── role.rs         # 多角色目录 + 素材加载（内置/外部）
 │   ├── dsh.rs          # DSH HTTP / WebSocket 协议与事件归一化
+│   ├── opencode/       # OpenCode 官方配对、会话、事件和答复
 │   ├── runtime.rs      # 网络/Tauri/Win32 UI 线程消息桥
 │   ├── settings.rs     # Tauri 设置窗口与 IPC
 │   ├── bubble.rs       # 桌宠上方任务/提问气泡
@@ -181,6 +197,7 @@ webm 文件 → EBML 解析（Segment/Tracks/Cluster）
 ## 验证
 
 - `cargo test --all-targets`：配置迁移、DSH 地址校验与事件映射等回归测试
+- `cargo test --locked --bin dsh-pet live_opencode_roundtrip -- --ignored --nocapture` 使用已配对的真实 OpenCode 服务，在临时会话中校验表单答案和审批回执，结束时删除该会话。测试不调用模型或执行工具。
 - `cargo run --bin role_test`：验证内置角色加载与动态动画分类
 - `dsh-pet --dsh-probe ...`：连接真实 DSH mux 并确认目标会话的 `session/subscribed`
 - `cargo run --bin decode_check`：解析 51 个动画（12291 帧）、alpha 分布校验、解码性能（<40ms/帧）

@@ -39,6 +39,7 @@ impl Default for PetConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DshConfig {
+    pub enabled: bool,
     /// DSH Web 服务监听地址，格式为 `host:port`。
     pub address: String,
     /// DSH Web 进程令牌（`dsh web` 启动输出的 URL 中 `token=` 参数）。
@@ -50,6 +51,7 @@ impl Default for DshConfig {
     fn default() -> Self {
         Self {
             address: "127.0.0.1:3080".to_string(),
+            enabled: true,
             web_token: None,
         }
     }

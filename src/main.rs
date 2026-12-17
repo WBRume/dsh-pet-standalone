@@ -10,6 +10,7 @@ mod config;
 mod dsh;
 mod dshauth;
 mod monitor;
+mod opencode;
 mod pet;
 mod role;
 mod runtime;
@@ -54,6 +55,10 @@ fn main() {
             settings::get_settings,
             settings::list_sessions,
             settings::get_dsh_status,
+            opencode::pair_opencode,
+            opencode::disconnect_opencode,
+            opencode::opencode_status,
+            opencode::opencode_sessions,
             settings::save_settings,
             settings::answer_question,
             settings::answer_approval,
@@ -89,8 +94,11 @@ fn main() {
                 )
             } as isize;
             let primary = native_app.primary_hwnd();
-            let _ = native_app.tray.add(primary, icon, "dsh-pet · DSH 已接入");
+            let _ = native_app
+                .tray
+                .add(primary, icon, "dsh-pet · DSH Web / OpenCode");
             native_app.start_dsh_listener();
+            opencode::start(&setup_bridge);
             if open_settings_on_start {
                 let _ = settings::show(
                     &native_app
@@ -116,6 +124,19 @@ fn main() {
 
 fn run_probe_if_requested() -> bool {
     let args: Vec<String> = std::env::args().collect();
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("--opencode-pair" | "--opencode-probe")
+    ) {
+        match opencode::probe(args[1] == "--opencode-pair") {
+            Ok(count) => println!("OpenCode API 就绪，已验证 SSE，读取 {count} 个会话"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return true;
+    }
     if args.get(1).map(String::as_str) != Some("--dsh-probe") {
         return false;
     }

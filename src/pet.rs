@@ -724,7 +724,7 @@ impl Pet {
                         0
                     },
                 MID_SESSION_AUTO,
-                wide("自动 · 当前目录会话"),
+                wide("自动 · 最近活跃会话"),
             );
             AppendMenuW(sub_sessions, MF_SEPARATOR, 0, std::ptr::null());
         }

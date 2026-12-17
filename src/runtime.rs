@@ -18,6 +18,7 @@ pub struct PetSessionBinding {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SettingsUpdate {
+    pub dsh_enabled: bool,
     pub address: String,
     pub web_token: Option<String>,
     pub pet_sessions: Vec<PetSessionBinding>,
@@ -27,6 +28,10 @@ pub struct SettingsUpdate {
 
 #[derive(Clone, Debug)]
 pub enum AppCommand {
+    OpenCode {
+        generation: u64,
+        event: crate::opencode::Event,
+    },
     DshFrame {
         generation: u64,
         stream: &'static str,
@@ -51,6 +56,7 @@ pub struct DshStatus {
 
 #[derive(Clone)]
 pub struct SharedBridge {
+    pub oc: crate::opencode::Controller,
     tx: Sender<AppCommand>,
     wake_hwnd: Arc<AtomicIsize>,
     generation: Arc<AtomicU64>,
@@ -62,6 +68,7 @@ impl SharedBridge {
     pub fn new(tx: Sender<AppCommand>) -> Self {
         Self {
             tx,
+            oc: Default::default(),
             wake_hwnd: Arc::new(AtomicIsize::new(0)),
             generation: Arc::new(AtomicU64::new(0)),
             session_refresh_epoch: Arc::new(AtomicU64::new(0)),

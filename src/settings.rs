@@ -4,8 +4,8 @@ use serde::Serialize;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::config::{Config, EventMappings, RandomActionConfig};
-use crate::dshauth;
 use crate::dsh::{self, ApprovalAnswerRequest, QuestionAnswerRequest, SessionSummary};
+use crate::dshauth;
 use crate::runtime::{AppCommand, DshStatus, PetSessionBinding, SettingsUpdate, SharedBridge};
 
 #[derive(Serialize)]
@@ -16,6 +16,7 @@ pub struct PetSettingsView {
 
 #[derive(Serialize)]
 pub struct SettingsPayload {
+    pub dsh_enabled: bool,
     pub address: String,
     pub web_token: Option<String>,
     pub pets: Vec<PetSettingsView>,
@@ -29,6 +30,7 @@ pub fn get_settings() -> SettingsPayload {
     let cfg = Config::load();
     let animations = animations_for_character(&cfg.character);
     SettingsPayload {
+        dsh_enabled: cfg.dsh.enabled,
         address: cfg.dsh.address,
         web_token: cfg.dsh.web_token,
         pets: cfg
@@ -69,7 +71,11 @@ pub fn save_settings(
     update: SettingsUpdate,
     bridge: tauri::State<'_, SharedBridge>,
 ) -> Result<(), String> {
-    let address = dsh::validate_address(&update.address)?;
+    let address = if update.dsh_enabled {
+        dsh::validate_address(&update.address)?
+    } else {
+        update.address.clone()
+    };
     if update.random_actions.min_seconds < 5
         || update.random_actions.max_seconds > 86_400
         || update.random_actions.max_seconds < update.random_actions.min_seconds
@@ -86,6 +92,7 @@ pub fn save_settings(
         }
     }
     let normalized = SettingsUpdate {
+        dsh_enabled: update.dsh_enabled,
         address,
         web_token: update
             .web_token
@@ -121,17 +128,43 @@ fn animations_for_character(character: &str) -> Vec<String> {
 }
 
 #[tauri::command]
-pub async fn answer_question(request: QuestionAnswerRequest) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || dsh::post_question_answer(request))
-        .await
-        .map_err(|error| format!("答案提交线程失败：{error}"))?
+pub async fn answer_question(
+    request: QuestionAnswerRequest,
+    bridge: tauri::State<'_, SharedBridge>,
+) -> Result<(), String> {
+    let bridge = bridge.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if request.event_id.starts_with(crate::opencode::PREFIX) {
+            return crate::opencode::submit(
+                &bridge,
+                &request.event_id,
+                crate::opencode::Reply::Form(&request.answers),
+            );
+        }
+        dsh::post_question_answer(request)
+    })
+    .await
+    .map_err(|error| format!("答案提交线程失败：{error}"))?
 }
 
 #[tauri::command]
-pub async fn answer_approval(request: ApprovalAnswerRequest) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || dsh::post_approval_answer(request))
-        .await
-        .map_err(|error| format!("审批提交线程失败：{error}"))?
+pub async fn answer_approval(
+    request: ApprovalAnswerRequest,
+    bridge: tauri::State<'_, SharedBridge>,
+) -> Result<(), String> {
+    let bridge = bridge.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if request.event_id.starts_with(crate::opencode::PREFIX) {
+            return crate::opencode::submit(
+                &bridge,
+                &request.event_id,
+                crate::opencode::Reply::Approval(&request.outcome),
+            );
+        }
+        dsh::post_approval_answer(request)
+    })
+    .await
+    .map_err(|error| format!("审批提交线程失败：{error}"))?
 }
 
 pub fn show(handle: &tauri::AppHandle) -> Result<(), String> {
