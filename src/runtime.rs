@@ -46,6 +46,7 @@ pub enum AppCommand {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct DshStatus {
+    pub running: usize,
     pub address: String,
     pub mux_connected: bool,
     pub host_connected: bool,
@@ -136,6 +137,7 @@ impl SharedBridge {
         if let Ok(mut status) = self.status.lock() {
             if stream == "mux" {
                 status.mux_connected = false;
+                status.host_connected = false;
             } else if stream == "host" {
                 status.host_connected = false;
             }
@@ -143,12 +145,13 @@ impl SharedBridge {
         }
     }
 
-    pub fn mark_sessions(&self, generation: u64, count: usize) {
+    pub fn mark_sessions(&self, generation: u64, count: usize, running: usize) {
         if !self.is_current(generation) {
             return;
         }
         if let Ok(mut status) = self.status.lock() {
             status.session_count = count;
+            status.running = running;
         }
     }
 

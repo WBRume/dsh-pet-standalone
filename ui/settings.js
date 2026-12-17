@@ -10,9 +10,6 @@ const mappingMeta = [
 ]
 
 let settings
-let sessions = []
-let ocSessions = []
-let ocRevision
 let statusTimer
 
 const byId = id => document.getElementById(id)
@@ -33,29 +30,77 @@ function sessionLabel(session) {
 }
 
 function renderBindings() {
-  const all = [...ocSessions, ...(byId('dsh-enabled').checked ? sessions : [])].sort((a,b) => b.updated_at - a.updated_at)
   const host = byId('pet-bindings')
-  for (const select of host.querySelectorAll('select')) {
-    const pet = settings.pets.find(p => p.pet_id === Number(select.dataset.petId))
-    if (pet) pet.session_id = select.value || null
-  }
   host.replaceChildren()
   for (const pet of settings.pets) {
     const row = document.createElement('div')
     row.className = 'binding-row'
-    const label = document.createElement('div')
+    const label = document.createElement('label')
     label.className = 'binding-label'
-    label.innerHTML = `<strong>桌宠 ${pet.pet_id}</strong><small>独立监听目标</small>`
+    label.htmlFor = 'scope-' + pet.pet_id
+    label.innerHTML = `<strong>桌宠 ${pet.pet_id}</strong><small>新会话自动加入监听</small>`
+    const controls = document.createElement('div')
     const select = document.createElement('select')
     select.dataset.petId = String(pet.pet_id)
-    select.append(option('', '自动 · 最近活跃会话', !pet.session_id))
-    if (pet.session_id && !all.some(item => item.session_id === pet.session_id)) {
-      select.append(option(pet.session_id, `已保存 · ${pet.session_id}`, true))
+    select.id = label.htmlFor
+    select.append(option('', '全部会话 · 双端并行', true),
+      option('source:opencode', '仅 OpenCode'), option('source:dsh', '仅 DSH Web'))
+    const pin = (id, title) => {
+      select.querySelector('[data-pin]')?.remove()
+      const choice = option(id, title, true)
+      choice.dataset.pin = ''
+      select.append(choice)
+      select.value = id
     }
-    for (const session of all) {
-      select.append(option(session.session_id, sessionLabel(session), session.session_id === pet.session_id))
+    if (pet.session_id) {
+      if (pet.session_id.startsWith('source:')) select.value = pet.session_id
+      else pin(pet.session_id, '已指定 · ' + pet.session_id)
     }
-    row.append(label, select)
+    const details = document.createElement('details')
+    details.className = 'session-search'
+    const summary = document.createElement('summary')
+    summary.textContent = '查找指定会话'
+    const search = document.createElement('input')
+    search.type = 'search'
+    search.placeholder = '搜索标题、工作目录或会话编号'
+    search.setAttribute('aria-label', search.placeholder)
+    const results = document.createElement('div')
+    let list = []
+    const filter = () => {
+      const term = search.value.trim().toLowerCase()
+      results.replaceChildren()
+      const matches = list.filter(s => !term || (sessionLabel(s) + ' ' + s.session_id).toLowerCase().includes(term))
+      if (!matches.length) results.textContent = '没有匹配的会话'
+      for (const session of matches.slice(0, 6)) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.title = sessionLabel(session) + ' · ' + session.session_id
+        button.textContent = sessionLabel(session)
+        button.onclick = () => {
+          pin(session.session_id, sessionLabel(session))
+          details.open = false
+        }
+        results.append(button)
+      }
+    }
+    search.oninput = filter
+    details.ontoggle = async () => {
+      if (!details.open) return
+      search.focus()
+      results.textContent = '读取会话中…'
+      const [oc, web] = await Promise.allSettled([
+        invoke('opencode_sessions'),
+        byId('dsh-enabled').checked ? invoke('list_sessions', {
+          address: byId('address').value.trim(), webToken: byId('web-token').value.trim() || null
+        }) : []
+      ])
+      list = [...(oc.value || []), ...(web.value || [])].filter(s => !s.blank)
+        .sort((a,b) => Number(b.running)-Number(a.running) || b.updated_at-a.updated_at)
+      filter()
+    }
+    details.append(summary, search, results)
+    controls.append(select, details)
+    row.append(label, controls)
     host.append(row)
   }
 }
@@ -86,13 +131,12 @@ async function refreshSessions() {
   feedback.className = ''
   feedback.textContent = '正在连接并读取会话…'
   try {
-    sessions = await invoke('list_sessions', {
+    const sessions = await invoke('list_sessions', {
       address: byId('address').value.trim(),
       webToken: byId('web-token').value.trim() || null,
     })
     feedback.className = 'success'
     feedback.textContent = `连接成功，发现 ${sessions.length} 个会话`
-    renderBindings()
   } catch (error) {
     feedback.className = 'error'
     feedback.textContent = String(error)
@@ -106,14 +150,10 @@ async function pollStatus() {
     const oc = await invoke('opencode_status')
     byId('oc-dot').className = 'status-dot' + (oc.connected ? ' connected' : oc.error ? ' error' : '')
     byId('oc-label').textContent = 'OpenCode · ' + (oc.connected ? '监听中' : oc.error ? '连接异常' : oc.paired ? '连接中' : '未配对')
-    byId('oc-detail').textContent = oc.error || (oc.paired ? `${oc.address} · ${oc.count} 个会话` : '支持本机 2.x 服务')
+    byId('oc-detail').textContent = oc.error || (oc.paired ? `${oc.address} · ${oc.running} 运行中 · ${oc.count} 个会话` : '支持本机 2.x 服务')
     byId('oc-forget').hidden = !oc.paired
     byId('oc-pair').textContent = oc.paired ? '重新配对' : '自动配对'
-    if (ocRevision !== oc.revision) {
-      ocSessions = await invoke('opencode_sessions')
-      ocRevision = oc.revision
-      renderBindings()
-    }
+
     const status = await invoke('get_dsh_status')
     const dot = byId('status-dot')
     const label = byId('status-label')
@@ -125,7 +165,7 @@ async function pollStatus() {
     } else if (status.mux_connected && status.host_connected) {
       dot.classList.add('connected')
       label.textContent = 'DSH Web · 监听中'
-      detail.textContent = `${status.session_count} 个会话 · ${status.last_event || '等待事件'}`
+      detail.textContent = `${status.running} 运行中 · ${status.session_count} 个会话`
     } else if (status.last_error) {
       dot.classList.add('error')
       label.textContent = 'DSH Web · 重连中'
@@ -156,7 +196,6 @@ async function pair(mode) {
       feedback.textContent = `配对成功，已验证事件流和 ${count} 个会话`
     }
     feedback.className = 'success'
-    ocRevision = undefined
     await pollStatus()
   } catch (error) {
     feedback.className = 'error'
@@ -217,7 +256,6 @@ async function init() {
   byId('dsh-fields').hidden = !settings.dsh_enabled
   byId('dsh-enabled').onchange = () => {
     byId('dsh-fields').hidden = !byId('dsh-enabled').checked
-    renderBindings()
   }
   byId('oc-manual').onclick = () => {
     const row = byId('oc-link-row')
@@ -236,7 +274,6 @@ async function init() {
   renderMappings()
   byId('refresh-button').addEventListener('click', refreshSessions)
   byId('save-button').addEventListener('click', save)
-  if (settings.dsh_enabled) void refreshSessions()
   await pollStatus()
   statusTimer = setInterval(pollStatus, 1800)
 }

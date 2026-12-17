@@ -14,6 +14,8 @@ const QUESTION_HEIGHT: u32 = 300;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct BubblePayload {
+    pub serial: u64,
+    pub context: String,
     pub pet_id: usize,
     pub event_key: String,
     pub title: String,
@@ -28,122 +30,140 @@ pub struct BubblePayload {
     pub approval: Option<ApprovalItem>,
 }
 
-#[derive(Clone, Default)]
-pub struct BubbleStore(
-    Arc<Mutex<HashMap<usize, BubblePayload>>>,
-    Arc<Mutex<std::collections::VecDeque<BubblePayload>>>,
-);
+#[derive(Default)]
+struct Inbox {
+    entries: std::collections::VecDeque<BubblePayload>,
+    pet_rect: (i32, i32, i32, i32),
+}
 
-impl BubbleStore {
-    pub fn clear_pending(&self, oc: bool) {
-        self.1
-            .lock()
-            .unwrap()
-            .retain(|p| p.session_id.starts_with(crate::opencode::PREFIX) != oc);
-    }
-    pub fn interactive(&self, pet_id: usize) -> Option<String> {
-        self.get(pet_id).and_then(|p| p.event_id)
-    }
-    fn set(&self, payload: BubblePayload) {
-        if let Ok(mut values) = self.0.lock() {
-            values.insert(payload.pet_id, payload);
+impl Inbox {
+    // Keep unanswered requests ahead of notices, in order of arrival.
+    fn enqueue(&mut self, item: BubblePayload) -> bool {
+        let q = &mut self.entries;
+        if item.event_id.is_some() {
+            if q.iter().any(|p| p.event_id == item.event_id) {
+                return false;
+            }
+            let i = q
+                .iter()
+                .position(|p| p.event_id.is_none())
+                .unwrap_or(q.len());
+            q.insert(i, item);
+        } else {
+            // A finished turn supersedes its own start, never another session's notice.
+            if matches!(
+                item.event_key.as_str(),
+                "task_started" | "task_completed" | "agent_error"
+            ) {
+                q.retain(|p| !(p.event_key == "task_started" && p.session_id == item.session_id));
+            }
+            let notices = q.iter().filter(|p| p.event_id.is_none()).count();
+            if notices >= 12 {
+                if let Some(i) = q.iter().position(|p| p.event_id.is_none()) {
+                    q.remove(i);
+                }
+            }
+            q.push_back(item);
         }
+        true
     }
 
-    fn get(&self, pet_id: usize) -> Option<BubblePayload> {
-        self.0.lock().ok()?.get(&pet_id).cloned()
-    }
-
-    fn remove(&self, pet_id: usize) {
-        if let Ok(mut values) = self.0.lock() {
-            values.remove(&pet_id);
+    fn advance(&mut self, serial: u64, rotate: bool) -> bool {
+        if self.entries.front().map(|p| p.serial) != Some(serial) {
+            return false;
         }
-    }
-
-    /// 找出展示着同一瀑布请求（eventId）的气泡。
-    fn request_pet_ids(&self, event_id: &str) -> Vec<usize> {
-        self.0
-            .lock()
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|(pet_id, payload)| {
-                        (payload.event_id.as_deref() == Some(event_id)
-                            || payload
-                                .approval
-                                .as_ref()
-                                .is_some_and(|approval| approval.id == event_id))
-                        .then_some(*pet_id)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        if rotate {
+            let n = self
+                .entries
+                .iter()
+                .take_while(|p| p.event_id.is_some())
+                .count();
+            if n < 2 {
+                return false;
+            }
+            self.entries.make_contiguous()[..n].rotate_left(1);
+        } else {
+            self.entries.pop_front();
+        }
+        true
     }
 }
 
+#[derive(Clone, Default)]
+pub struct BubbleStore(Arc<Mutex<HashMap<usize, Inbox>>>);
+
+#[derive(Serialize)]
+pub struct BubbleView {
+    #[serde(flatten)]
+    payload: BubblePayload,
+    pending: Vec<u64>,
+    notices: usize,
+}
+
 #[tauri::command]
-pub fn get_bubble(pet_id: usize, store: tauri::State<'_, BubbleStore>) -> Option<BubblePayload> {
-    store.get(pet_id)
+pub fn get_bubble(pet_id: usize, store: tauri::State<'_, BubbleStore>) -> Option<BubbleView> {
+    let map = store.0.lock().ok()?;
+    let q = &map.get(&pet_id)?.entries;
+    let pending: Vec<_> = q
+        .iter()
+        .take_while(|p| p.event_id.is_some())
+        .map(|p| p.serial)
+        .collect();
+    Some(BubbleView {
+        payload: q.front()?.clone(),
+        notices: q.len() - pending.len(),
+        pending,
+    })
 }
 
 #[tauri::command]
 pub fn dismiss_bubble(
     pet_id: usize,
-    event_id: Option<String>,
+    serial: u64,
+    rotate: bool,
     handle: tauri::AppHandle,
     store: tauri::State<'_, BubbleStore>,
 ) -> Result<(), String> {
-    if store.interactive(pet_id) != event_id {
-        return Ok(());
-    }
-    dismiss_pet(&handle, &store, pet_id)
-}
-
-fn dismiss_pet(
-    handle: &tauri::AppHandle,
-    store: &BubbleStore,
-    pet_id: usize,
-) -> Result<(), String> {
-    let next = {
-        let mut queue = store.1.lock().unwrap();
-        queue
-            .iter()
-            .position(|p| p.pet_id == pet_id)
-            .and_then(|index| queue.remove(index))
-    };
-    if let Some(payload) = next {
-        store.set(payload);
-        if let Some(window) = handle.get_webview_window(&format!("bubble-{pet_id}")) {
-            let _ = window.eval("window.dispatchEvent(new Event('dsh-bubble-refresh'))");
-        }
-        return Ok(());
-    }
-    let result = handle
-        .get_webview_window(&format!("bubble-{pet_id}"))
-        .map(|window| window.hide().map_err(|error| error.to_string()))
-        .unwrap_or(Ok(()));
-    store.remove(pet_id);
-    result
-}
-
-/// DSH 在任意客户端完成或撤回瀑布请求后，关闭所有展示同一请求的桌宠气泡。
-pub fn dismiss_request(
-    handle: &tauri::AppHandle,
-    store: &BubbleStore,
-    event_id: &str,
-) -> Result<(), String> {
-    store
-        .1
+    let changed = store
+        .0
         .lock()
         .unwrap()
-        .retain(|p| p.event_id.as_deref() != Some(event_id));
-    let mut first_error = None;
-    for pet_id in store.request_pet_ids(event_id) {
-        if let Err(error) = dismiss_pet(handle, store, pet_id) {
-            first_error.get_or_insert(error);
+        .get_mut(&pet_id)
+        .is_some_and(|q| q.advance(serial, rotate));
+    if changed {
+        refresh(&handle, &store, pet_id)?;
+    }
+    Ok(())
+}
+
+fn remove_matching(
+    handle: &tauri::AppHandle,
+    store: &BubbleStore,
+    matches: impl Fn(&BubblePayload) -> bool,
+) {
+    let mut changed = vec![];
+    {
+        let mut map = store.0.lock().unwrap();
+        for (pet, inbox) in map.iter_mut() {
+            let n = inbox.entries.len();
+            inbox.entries.retain(|p| !matches(p));
+            if inbox.entries.len() != n {
+                changed.push(*pet);
+            }
         }
     }
-    first_error.map_or(Ok(()), Err)
+    for pet in changed {
+        let _ = refresh(handle, store, pet);
+    }
+}
+
+pub fn clear_source(handle: &tauri::AppHandle, store: &BubbleStore, oc: bool) {
+    remove_matching(handle, store, |p| {
+        p.session_id.starts_with(crate::opencode::PREFIX) == oc
+    });
+}
+pub fn dismiss_request(handle: &tauri::AppHandle, store: &BubbleStore, event_id: &str) {
+    remove_matching(handle, store, |p| p.event_id.as_deref() == Some(event_id));
 }
 
 pub fn show(
@@ -153,39 +173,52 @@ pub fn show(
     pet_rect: (i32, i32, i32, i32),
     address: &str,
     action: &DshAction,
+    context: &str,
 ) -> Result<(), String> {
-    // 交互气泡只要求瀑布事件 id；答复时的 $events 客户端 id 在提交时
-    // 优先取监听线程登记的当前值（断线重连后依然能答复）。
-    let interactive =
-        (!action.questions.is_empty() || action.approval.is_some()) && action.rpc_id.is_some();
-    if !interactive && store.interactive(pet_id).is_some() {
-        return Ok(());
-    }
-    let (width, height) = bubble_size(interactive);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let payload = BubblePayload {
+        serial: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        context: context.to_owned(),
         pet_id,
         event_key: action.event_key.clone(),
         title: action.title.clone(),
         body: action.body.clone(),
-        address: address.to_string(),
+        address: address.to_owned(),
         session_id: action.session_id.clone(),
-        event_id: action.rpc_id.clone(),
+        event_id: if action.questions.is_empty() && action.approval.is_none() {
+            None
+        } else {
+            action.rpc_id.clone()
+        },
         client_id: action.client_id.clone(),
         questions: action.questions.clone(),
         approval: action.approval.clone(),
     };
-    if let Some(current) = store.interactive(pet_id) {
-        let mut queue = store.1.lock().unwrap();
-        if payload.event_id.as_deref() != Some(&current)
-            && !queue
-                .iter()
-                .any(|p| p.pet_id == pet_id && p.event_id == payload.event_id)
-        {
-            queue.push_back(payload);
+    {
+        let mut map = store.0.lock().unwrap();
+        let inbox = map.entry(pet_id).or_default();
+        inbox.pet_rect = pet_rect;
+        if !inbox.enqueue(payload) {
+            return Ok(());
+        }
+    }
+    refresh(handle, store, pet_id)
+}
+
+fn refresh(handle: &tauri::AppHandle, store: &BubbleStore, pet_id: usize) -> Result<(), String> {
+    let state = store.0.lock().unwrap().get(&pet_id).and_then(|q| {
+        q.entries
+            .front()
+            .map(|p| (p.event_id.is_some(), q.pet_rect))
+    });
+    let Some((interactive, pet_rect)) = state else {
+        if let Some(window) = handle.get_webview_window(&format!("bubble-{pet_id}")) {
+            let _ = window.eval("window.dispatchEvent(new Event('dsh-bubble-refresh'))");
+            window.hide().map_err(|e| e.to_string())?;
         }
         return Ok(());
-    }
-    store.set(payload);
+    };
+    let (width, height) = bubble_size(interactive);
 
     let label = format!("bubble-{pet_id}");
     let window = if let Some(window) = handle.get_webview_window(&label) {
@@ -219,7 +252,9 @@ pub fn show(
     window
         .set_ignore_cursor_events(!interactive)
         .map_err(|error| error.to_string())?;
-    window.show().map_err(|error| error.to_string())?;
+    if !window.is_visible().unwrap_or(false) {
+        window.show().map_err(|error| error.to_string())?;
+    }
     let _ = window.eval("window.dispatchEvent(new Event('dsh-bubble-refresh'))");
     Ok(())
 }
@@ -231,17 +266,20 @@ pub fn follow(
     pet_id: usize,
     pet_rect: (i32, i32, i32, i32),
 ) -> Result<(), String> {
-    let Some(payload) = store.get(pet_id) else {
-        return Ok(());
+    let interactive = {
+        let mut map = store.0.lock().unwrap();
+        let Some(inbox) = map.get_mut(&pet_id) else {
+            return Ok(());
+        };
+        inbox.pet_rect = pet_rect;
+        let Some(p) = inbox.entries.front() else {
+            return Ok(());
+        };
+        p.event_id.is_some()
     };
     let Some(window) = handle.get_webview_window(&format!("bubble-{pet_id}")) else {
         return Ok(());
     };
-    if !window.is_visible().map_err(|error| error.to_string())? {
-        return Ok(());
-    }
-    let interactive =
-        (!payload.questions.is_empty() || payload.approval.is_some()) && payload.event_id.is_some();
     let (width, height) = bubble_size(interactive);
     let (x, y) = bubble_position(pet_rect, width, height);
     window
@@ -296,7 +334,53 @@ fn bubble_position_in_bounds(
 
 #[cfg(test)]
 mod tests {
-    use super::bubble_position_in_bounds;
+    use super::{bubble_position_in_bounds, BubblePayload, Inbox};
+
+    fn message(serial: u64, sid: &str, key: &str, req: Option<&str>) -> BubblePayload {
+        BubblePayload {
+            serial,
+            pet_id: 1,
+            session_id: sid.into(),
+            context: String::new(),
+            event_key: key.into(),
+            title: String::new(),
+            body: String::new(),
+            address: String::new(),
+            event_id: req.map(str::to_owned),
+            client_id: None,
+            questions: vec![],
+            approval: None,
+        }
+    }
+
+    #[test]
+    fn both_sources_preserve_requests_and_ignore_stale_dismissals() {
+        let mut q = Inbox::default();
+        q.enqueue(message(1, "d1", "task_started", None));
+        q.enqueue(message(2, "oc:s1", "task_started", None));
+        q.enqueue(message(
+            3,
+            "oc:s2",
+            "question_pending",
+            Some("oc:s2:form:f"),
+        ));
+        q.enqueue(message(4, "d1", "approval_pending", Some("event-1")));
+        assert!(!q.enqueue(message(5, "d1", "approval_pending", Some("event-1"))));
+        q.enqueue(message(6, "d1", "task_completed", None));
+        assert!(!q.advance(1, false));
+        assert!(q.advance(3, true));
+        assert!(!q.advance(3, false));
+        assert_eq!(
+            q.entries.iter().map(|p| p.serial).collect::<Vec<_>>(),
+            vec![4, 3, 2, 6]
+        );
+        for i in 7..44 {
+            q.enqueue(message(i, "d3", "background_job_completed", None));
+        }
+        assert_eq!(q.entries.len(), 14);
+        assert!(q.advance(4, false));
+        assert_eq!(q.entries.front().unwrap().serial, 3);
+    }
 
     const PRIMARY_WORK: (i32, i32, i32, i32) = (0, 0, 1920, 1040);
     const PRIMARY_VIRTUAL: (i32, i32, i32, i32) = (0, 0, 1920, 1080);

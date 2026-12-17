@@ -104,9 +104,28 @@ fn live_opencode_roundtrip() {
         .filter(|s| events::safe_id(s))
         .unwrap()
         .to_owned();
+    let mut second = Fixture {
+        account: auth::load().unwrap().unwrap(),
+        sid: String::new(),
+    };
+    let other = second.post(
+        "",
+        json!({
+            "title":"dsh-pet parallel verification",
+            "location":{"directory":std::env::current_dir().unwrap()},
+            "permissions":[{"action":"pet_verify","resource":"*","effect":"ask"}]
+        }),
+    );
+    second.sid = other["id"]
+        .as_str()
+        .filter(|s| events::safe_id(s))
+        .unwrap()
+        .to_owned();
+    assert_ne!(fixture.sid, second.sid);
     let manual = std::env::var_os("PET_VERIFY_WEBVIEW").is_some();
     if manual {
         let path = std::path::Path::new("target/oc/test-sid");
+        std::fs::write("target/oc/second-sid", &second.sid).unwrap();
         std::fs::write(path, &fixture.sid).unwrap();
         for _ in 0..1800 {
             if let Ok(marker) = std::fs::read_to_string("target/oc/ui-ready") {
@@ -128,7 +147,7 @@ fn live_opencode_roundtrip() {
             }
         }
     });
-    let receive = |kind: &str| -> Value {
+    let receive_for = |sid: &str, kind: &str| -> Value {
         let start = std::time::Instant::now();
         for _ in 0..256 {
             let remaining = Duration::from_secs(25).saturating_sub(start.elapsed());
@@ -142,6 +161,7 @@ fn live_opencode_roundtrip() {
         }
         panic!("missing {kind}")
     };
+    let receive = |kind: &str| receive_for(&sid, kind);
     let form=fixture.post("/form",json!({"title":"桌宠配对测试","fields":[
         {"key":"color","type":"string","title":"颜色","required":true,"options":[{"label":"蓝色","value":"blue"}]},
         {"key":"tags","type":"multiselect","title":"标签","options":[{"label":"月亮","value":"moon"},{"label":"星星","value":"star"}]},
@@ -152,6 +172,30 @@ fn live_opencode_roundtrip() {
     publish(&bridge, 0, e);
     let id = form["id"].as_str().unwrap();
     let rpc = format!("oc:{sid}:form:{id}");
+    let parallel = second.post(
+        "/permission",
+        json!({"action":"pet_verify","resources":["synthetic-parallel"]}),
+    );
+    let key = format!(
+        "oc:{}:permission:{}",
+        second.sid,
+        parallel["id"].as_str().unwrap()
+    );
+    publish(
+        &bridge,
+        0,
+        events::translate(&receive_for(&second.sid, "permission.asked")).unwrap(),
+    );
+    if !manual {
+        submit(&bridge, &key, Reply::Approval("rejected")).unwrap();
+    }
+    let received = receive_for(&second.sid, "permission.replied");
+    assert_eq!(received["data"]["reply"], "reject");
+    let resolved = events::translate(&received).unwrap();
+    assert!(matches!(&resolved,Event::Resolved(found) if found==&key));
+    publish(&bridge, 0, resolved);
+    assert!(bridge.oc.0.lock().unwrap().pending.contains_key(&rpc));
+    eprintln!("second session rejected with first session form outstanding");
     if !manual {
         let answers = [
             QuestionAnswer {

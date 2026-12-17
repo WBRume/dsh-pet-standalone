@@ -153,6 +153,7 @@ pub enum Event {
 
 #[derive(Default, Clone, serde::Serialize)]
 pub struct Status {
+    running: usize,
     revision: u64,
     paired: bool,
     connected: bool,
@@ -266,11 +267,10 @@ fn publish(bridge: &SharedBridge, generation: u64, event: Event) {
                     .iter_mut()
                     .find(|s| s.session_id == action.session_id)
                 {
-                    if action.event_key != "background_job_completed" {
-                        row.running = matches!(
-                            action.event_key.as_str(),
-                            "task_started" | "question_pending" | "approval_pending"
-                        );
+                    match action.event_key.as_str() {
+                        "task_started" => row.running = true,
+                        "task_completed" | "agent_error" => row.running = false,
+                        _ => {}
                     }
                     row.updated_at = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -290,6 +290,7 @@ fn publish(bridge: &SharedBridge, generation: u64, event: Event) {
             }
             _ => {}
         }
+        state.status.running = state.sessions.iter().filter(|s| s.running).count();
         bridge.send(AppCommand::OpenCode { generation, event });
     });
 }

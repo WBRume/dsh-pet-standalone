@@ -22,8 +22,6 @@ use crate::state;
 use crate::tray::{self, WM_TRAY};
 use crate::win32::{PetWindow, WindowCallback};
 
-const MAX_PENDING_AUTO_SESSIONS: usize = 8;
-const MAX_PENDING_AUTO_ACTIONS_PER_SESSION: usize = 16;
 pub struct App {
     pub pets: Vec<Pet>,
     /// 当前角色素材集（所有宠物共享解码器源）。
@@ -39,8 +37,7 @@ pub struct App {
     pub bubble_store: crate::bubble::BubbleStore,
     pub tray: crate::tray::Tray,
     sessions: HashMap<String, SessionSummary>,
-    auto_session_id: Option<String>,
-    pending_auto_actions: HashMap<String, Vec<DshAction>>,
+
     completed_jobs: HashSet<String>,
 }
 
@@ -82,8 +79,7 @@ impl App {
             bubble_store,
             tray: crate::tray::Tray::new(),
             sessions: HashMap::new(),
-            auto_session_id: None,
-            pending_auto_actions: HashMap::new(),
+
             completed_jobs: HashSet::new(),
         };
         // 创建所有已保存的宠物（至少一只）
@@ -267,37 +263,7 @@ impl App {
                         }
                         OcEvent::Sessions(list) => self.apply_sessions(list, true),
                         OcEvent::Resolved(id) => self.resolve_request(&id),
-                        OcEvent::Action(mut action) => {
-                            let now = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis() as u64;
-                            let row = self
-                                .sessions
-                                .entry(action.session_id.clone())
-                                .or_insert_with(|| SessionSummary {
-                                    session_id: action.session_id.clone(),
-                                    title: Some("[OpenCode] 新会话".into()),
-                                    cwd: None,
-                                    running: false,
-                                    blank: false,
-                                    updated_at: now,
-                                });
-                            row.updated_at = now;
-                            if action.event_key != "background_job_completed" {
-                                row.running = matches!(
-                                    action.event_key.as_str(),
-                                    "task_started" | "approval_pending" | "question_pending"
-                                );
-                            }
-                            if action.approval.is_some() {
-                                if let Some(title) = &row.title {
-                                    action.title = title.clone();
-                                }
-                            }
-                            self.auto_session_id = Some(action.session_id.clone());
-                            self.dispatch_dsh_action(action);
-                        }
+                        OcEvent::Action(action) => self.dispatch_dsh_action(action),
                     }
                 }
                 AppCommand::DshFrame {
@@ -336,20 +302,9 @@ impl App {
     }
 
     fn clear_source(&mut self, oc: bool) {
-        self.bubble_store.clear_pending(oc);
-        self.pending_auto_actions
-            .retain(|k, _| k.starts_with(PREFIX) != oc);
         self.completed_jobs.retain(|k| k.starts_with(PREFIX) != oc);
         if let Some(handle) = &self.app_handle {
-            for pet in &self.pets {
-                if let Some(id) = self
-                    .bubble_store
-                    .interactive(pet.id)
-                    .filter(|id| id.starts_with(PREFIX) == oc)
-                {
-                    let _ = crate::bubble::dismiss_request(handle, &self.bubble_store, &id);
-                }
-            }
+            crate::bubble::clear_source(handle, &self.bubble_store, oc);
         }
         self.apply_sessions(vec![], oc);
     }
@@ -358,25 +313,6 @@ impl App {
         self.sessions.retain(|key, _| key.starts_with(PREFIX) != oc);
         self.sessions
             .extend(list.into_iter().map(|s| (s.session_id.clone(), s)));
-        let mut sessions: Vec<_> = self.sessions.values().collect();
-        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-        let cwd = std::env::current_dir()
-            .ok()
-            .map(|path| path.to_string_lossy().to_string());
-        self.auto_session_id = sessions
-            .iter()
-            .find(|session| {
-                !session.blank
-                    && cwd.as_ref().is_some_and(|cwd| {
-                        session
-                            .cwd
-                            .as_ref()
-                            .is_some_and(|value| value.eq_ignore_ascii_case(cwd))
-                    })
-            })
-            .or_else(|| sessions.iter().find(|session| !session.blank))
-            .map(|session| session.session_id.clone());
-        self.replay_pending_auto_actions();
     }
 
     fn apply_settings(&mut self, update: crate::runtime::SettingsUpdate) {
@@ -412,54 +348,12 @@ impl App {
         }
     }
 
-    fn session_menu_entries(&self) -> Vec<pet::SessionMenuEntry> {
-        let mut sessions: Vec<&SessionSummary> = self
-            .sessions
-            .values()
-            .filter(|session| !session.blank)
-            .collect();
-        sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-        sessions
-            .into_iter()
-            .map(|session| {
-                let title = session.title.as_deref().unwrap_or("未命名会话");
-                let short_id = session
-                    .session_id
-                    .rsplit('-')
-                    .next()
-                    .unwrap_or(&session.session_id);
-                let state = if session.running { "● " } else { "" };
-                let time = format_session_time(session.updated_at);
-                pet::SessionMenuEntry {
-                    session_id: session.session_id.clone(),
-                    label: format!(
-                        "{state}{} · {short_id} · {time}",
-                        truncate_menu_text(title, 20)
-                    ),
-                    workspace: session.cwd.clone(),
-                }
-            })
-            .collect()
-    }
-
-    fn bind_pet_session(&mut self, hwnd: HWND, cmd: usize, sessions: &[pet::SessionMenuEntry]) {
-        let Some(index) = self.pets.iter().position(|item| item.win.hwnd == hwnd) else {
+    fn bind_pet_session(&mut self, index: usize, choice: usize) {
+        let Some(&(filter, label)) = pet::LISTEN_SCOPES.get(choice) else {
             return;
         };
-        let (session_id, body) = if cmd == pet::MID_SESSION_AUTO {
-            (None, "自动跟随最近活跃的会话".to_string())
-        } else {
-            let Some(entry) = cmd
-                .checked_sub(pet::MID_SESSION_BASE)
-                .and_then(|item| sessions.get(item))
-            else {
-                return;
-            };
-            (Some(entry.session_id.clone()), entry.label.clone())
-        };
-        while self.cfg.pets.len() <= index {
-            self.cfg.pets.push(PetConfig::default());
-        }
+        let session_id = filter.map(str::to_owned);
+        let body = label.to_owned();
         self.cfg.pets[index].session_id = session_id.clone();
         self.cfg.save();
 
@@ -467,9 +361,7 @@ impl App {
             let pet = &self.pets[index];
             let action = DshAction {
                 event_key: "session_binding".to_string(),
-                session_id: session_id
-                    .or_else(|| self.auto_session_id.clone())
-                    .unwrap_or_default(),
+                session_id: session_id.unwrap_or_default(),
                 title: "监听会话已切换".to_string(),
                 body,
                 rpc_id: None,
@@ -485,6 +377,7 @@ impl App {
                 pet.win.get_content_rect(),
                 &self.cfg.dsh.address,
                 &action,
+                "",
             );
         }
     }
@@ -529,88 +422,12 @@ impl App {
             None => return,
         };
 
-        let waits_for_auto_session = self.has_auto_bound_pet()
-            && self.auto_session_id.as_deref() != Some(action.session_id.as_str())
-            && self
-                .sessions
-                .get(&action.session_id)
-                .map_or(true, |session| session.blank);
-        if waits_for_auto_session {
-            self.buffer_auto_action(action.clone());
+        let address = self.cfg.dsh.address.clone();
+        let session = self.sessions.get(&action.session_id);
+        if session.is_none() && !action.session_id.starts_with(PREFIX) {
             self.bridge.request_session_refresh();
         }
-
-        self.present_dsh_action(&action, &animation, false);
-    }
-
-    fn has_auto_bound_pet(&self) -> bool {
-        (0..self.pets.len()).any(|index| {
-            self.cfg
-                .pets
-                .get(index)
-                .and_then(|config| config.session_id.as_deref())
-                .is_none()
-        })
-    }
-
-    fn buffer_auto_action(&mut self, action: DshAction) {
-        if !self.pending_auto_actions.contains_key(&action.session_id)
-            && self.pending_auto_actions.len() >= MAX_PENDING_AUTO_SESSIONS
-        {
-            return;
-        }
-        let pending = self
-            .pending_auto_actions
-            .entry(action.session_id.clone())
-            .or_default();
-        if pending.len() >= MAX_PENDING_AUTO_ACTIONS_PER_SESSION {
-            pending.remove(0);
-        }
-        pending.push(action);
-    }
-
-    fn replay_pending_auto_actions(&mut self) {
-        let selected_session_id = self.auto_session_id.clone();
-        let pending = selected_session_id
-            .as_ref()
-            .and_then(|session_id| self.pending_auto_actions.remove(session_id))
-            .unwrap_or_default();
-
-        // 已经能从列表确认、但没有被自动模式选中的会话，不再保留其历史提示。
-        self.pending_auto_actions.retain(|session_id, _| {
-            self.sessions
-                .get(session_id)
-                .map_or(true, |session| session.blank)
-        });
-
-        for action in pending {
-            let Some(animation) = self
-                .cfg
-                .event_mappings
-                .animation_for(&action.event_key)
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            self.present_dsh_action(&action, &animation, true);
-        }
-    }
-
-    /// 瀑布请求在其他客户端被处理或撤回后，按 eventId 收敛
-    /// 缓冲的自动动作与已展示的气泡。
-    fn resolve_request(&mut self, event_id: &str) {
-        self.pending_auto_actions.retain(|_session_id, actions| {
-            actions.retain(|action| action.rpc_id.as_deref() != Some(event_id));
-            !actions.is_empty()
-        });
-        if let Some(handle) = &self.app_handle {
-            let _ = crate::bubble::dismiss_request(handle, &self.bubble_store, event_id);
-        }
-    }
-
-    fn present_dsh_action(&mut self, action: &DshAction, animation: &str, auto_only: bool) {
-        let auto_session = self.auto_session_id.as_deref();
-        let address = self.cfg.dsh.address.clone();
+        let context = session_context(&action.session_id, session);
         let show_bubble = matches!(
             action.event_key.as_str(),
             "task_started"
@@ -622,16 +439,12 @@ impl App {
         );
 
         for index in 0..self.pets.len() {
-            let explicit_session = self
+            let binding = self
                 .cfg
                 .pets
                 .get(index)
-                .and_then(|config| config.session_id.as_deref());
-            if auto_only && explicit_session.is_some() {
-                continue;
-            }
-            let selected = explicit_session.or(auto_session);
-            if selected != Some(action.session_id.as_str()) {
+                .and_then(|p| p.session_id.as_deref());
+            if !accepts_session(binding, &action.session_id) {
                 continue;
             }
             let pet = &mut self.pets[index];
@@ -645,9 +458,16 @@ impl App {
                         pet.win.get_content_rect(),
                         &address,
                         &action,
+                        &context,
                     );
                 }
             }
+        }
+    }
+
+    fn resolve_request(&mut self, event_id: &str) {
+        if let Some(handle) = &self.app_handle {
+            crate::bubble::dismiss_request(handle, &self.bubble_store, event_id);
         }
     }
 
@@ -683,14 +503,28 @@ impl App {
     }
 }
 
-pub(crate) fn truncate_menu_text(value: &str, max_chars: usize) -> String {
-    let mut chars = value.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
+fn accepts_session(binding: Option<&str>, session: &str) -> bool {
+    match binding {
+        None => true,
+        Some("source:opencode") => session.starts_with(PREFIX),
+        Some("source:dsh") => !session.starts_with(PREFIX),
+        Some(id) => id == session,
     }
+}
+
+fn session_context(id: &str, row: Option<&SessionSummary>) -> String {
+    let source = if id.starts_with(PREFIX) {
+        "OpenCode"
+    } else {
+        "DSH Web"
+    };
+    let title = row
+        .and_then(|r| r.title.as_deref())
+        .map(|title| title.trim_start_matches("[OpenCode] ").trim())
+        .filter(|title| !title.is_empty())
+        .unwrap_or("新会话");
+    let short = id.get(id.len().saturating_sub(6)..).unwrap_or(id);
+    format!("{source} · {short} · {title}")
 }
 
 fn session_id_of(payload: &serde_json::Value) -> &str {
@@ -698,35 +532,6 @@ fn session_id_of(payload: &serde_json::Value) -> &str {
         .get("sessionId")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
-}
-
-/// 把 DSH 返回的 `updatedAt`（秒或毫秒时间戳）格式化为相对时间。
-fn format_session_time(updated_at: u64) -> String {
-    if updated_at == 0 {
-        return "未知时间".to_string();
-    }
-
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0);
-    // DSH 早期版本可能返回秒级时间戳；毫秒级时间戳远大于 100 亿。
-    let updated_ms = if updated_at >= 10_000_000_000 {
-        updated_at
-    } else {
-        updated_at.saturating_mul(1000)
-    };
-    let elapsed_secs = now_ms.saturating_sub(updated_ms) / 1000;
-
-    if elapsed_secs < 60 {
-        "刚刚".to_string()
-    } else if elapsed_secs < 3600 {
-        format!("{}分钟前", elapsed_secs / 60)
-    } else if elapsed_secs < 86400 {
-        format!("{}小时前", elapsed_secs / 3600)
-    } else {
-        format!("{}天前", elapsed_secs / 86400)
-    }
 }
 
 impl WindowCallback for App {
@@ -740,19 +545,17 @@ impl WindowCallback for App {
         match msg {
             WM_RBUTTONUP => {
                 if let Some(index) = self.pets.iter().position(|item| item.win.hwnd == hwnd) {
-                    let sessions = self.session_menu_entries();
                     let selected_session_id = self
                         .cfg
                         .pets
                         .get(index)
                         .and_then(|config| config.session_id.clone());
-                    let cmd = self.pets[index].on_context_menu(
-                        lparam,
-                        &sessions,
-                        selected_session_id.as_deref(),
-                    );
-                    if cmd == pet::MID_SESSION_AUTO || cmd >= pet::MID_SESSION_BASE {
-                        self.bind_pet_session(hwnd, cmd, &sessions);
+                    let cmd =
+                        self.pets[index].on_context_menu(lparam, selected_session_id.as_deref());
+                    if (pet::MID_SESSION_BASE..pet::MID_SESSION_BASE + pet::LISTEN_SCOPES.len())
+                        .contains(&cmd)
+                    {
+                        self.bind_pet_session(index, cmd - pet::MID_SESSION_BASE);
                     } else if cmd != 0 {
                         self.handle_pet_command(hwnd, cmd);
                     }
@@ -779,6 +582,26 @@ impl WindowCallback for App {
                 Some(0)
             }
             _ => self.forward_pet_message(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_includes_parallel_sessions_across_both_services() {
+        let cfg = PetConfig::default();
+        for id in ["oc:ses_a", "oc:ses_b", "dsh-one", "dsh-two"] {
+            assert!(accepts_session(cfg.session_id.as_deref(), id));
+            assert_eq!(
+                accepts_session(Some("source:dsh"), id),
+                !id.starts_with(PREFIX)
+            );
+            assert_eq!(
+                accepts_session(Some("source:opencode"), id),
+                id.starts_with(PREFIX)
+            );
+            assert_eq!(accepts_session(Some("oc:ses_a"), id), id == "oc:ses_a");
         }
     }
 }

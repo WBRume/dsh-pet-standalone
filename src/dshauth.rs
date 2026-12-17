@@ -69,7 +69,7 @@ pub fn exchange_cookie(authority: &str, token: &str) -> Result<String, String> {
             ureq::Error::Status(status, _) => format!(
                 "令牌被 DSH 拒绝（HTTP {status}）；令牌随 dsh web 重启而更换，请重新复制 dsh web 启动输出的 URL"
             ),
-            other => format!("令牌交换请求失败：{other}"),
+            _ => "无法连接 DSH Web 进行令牌交换".to_string(),
         })?;
     if response.status() != 303 {
         return Err(format!("令牌交换返回异常状态 HTTP {}", response.status()));

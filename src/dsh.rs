@@ -804,7 +804,7 @@ pub fn start_listener(address: String, token: Option<String>, bridge: SharedBrid
                             }
                         }
                     }
-                    session_bridge.mark_sessions(generation, sessions.len());
+                    session_bridge.mark_sessions(generation, sessions.len(), sessions.iter().filter(|s| s.running).count());
                     session_bridge.send(AppCommand::Sessions {
                         generation,
                         sessions,
@@ -865,6 +865,7 @@ fn listen_with_reconnect(
             }
             Err(error) => bridge.mark_disconnected(generation, stream, error),
         }
+        if !bridge.is_current(generation) {return;}
         drop_event_client(authority);
         for _ in 0..(RECONNECT_DELAY.as_millis() / 100) {
             if !bridge.is_current(generation) {
@@ -937,7 +938,6 @@ fn listen_once(
             .map_err(|error| format!("事件流订阅失败：{error}"))?;
     }
     set_read_timeout(&mut socket, Duration::from_millis(500))?;
-    bridge.mark_connected(generation, "mux");
 
     let mut control_ready = false;
     while bridge.is_current(generation) {
@@ -982,7 +982,9 @@ fn listen_once(
                     bridge.mark_connected(generation, "host");
                 }
                 if let Some(client_id) = effects.client_id.take() {
+                    if !bridge.is_current(generation) {return Ok(());}
                     store_event_client(authority, &client_id);
+                    bridge.mark_connected(generation, "mux");
                 }
                 if effects.refresh {
                     bridge.request_session_refresh();

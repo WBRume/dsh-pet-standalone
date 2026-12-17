@@ -18,7 +18,7 @@ pub struct PetConfig {
     pub scale: f64,
     pub on_top: bool,
     pub no_move: bool,
-    /// `None` 表示自动跟随当前工作目录下最近活跃的非空会话。
+    /// None 同时监听所有会话。source:* 按服务筛选，其他值绑定指定会话。
     pub session_id: Option<String>,
 }
 

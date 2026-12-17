@@ -33,6 +33,13 @@ pub trait WindowCallback {
 // 全局回调指针（应用级）。存 Box<&mut dyn WindowCallback> 的瘦指针。
 static mut CB: *mut c_void = std::ptr::null_mut();
 
+// WebView2 creation and native menus pump Windows messages synchronously. A second
+// event in that nested loop must never borrow the App or build the same window.
+thread_local! {
+    static DISPATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEFERRED_WAKE: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -41,8 +48,22 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     let raw = CB as *mut &mut dyn WindowCallback;
     if !raw.is_null() {
-        let cb: &mut &mut dyn WindowCallback = unsafe { &mut *raw };
-        if let Some(r) = cb.on_wnd_message(hwnd, msg, wparam, lparam) {
+        if DISPATCHING.replace(true) {
+            if msg == crate::runtime::WM_DSH_EVENT {
+                DEFERRED_WAKE.set(hwnd);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let result = (&mut *raw).on_wnd_message(hwnd, msg, wparam, lparam);
+        DISPATCHING.set(false);
+        let wake = DEFERRED_WAKE.replace(std::ptr::null_mut());
+        if !wake.is_null() {
+            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                wake, crate::runtime::WM_DSH_EVENT, 0, 0,
+            );
+        }
+        if let Some(r) = result {
             return r;
         }
     }

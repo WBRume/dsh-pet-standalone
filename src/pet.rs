@@ -10,8 +10,8 @@ use windows_sys::Win32::{
     UI::HiDpi::GetDpiForWindow,
     UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
     UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenu, HMENU, HTCLIENT,
-        HTTRANSPARENT, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenu, HTCLIENT,
+        HTTRANSPARENT, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD,
         TPM_RIGHTBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_TIMER,
     },
 };
@@ -37,7 +37,11 @@ pub const MID_SCALE_BASE: usize = 200;
 pub const MID_SPAWN: usize = 300;
 pub const MID_QUIT_PET: usize = 301;
 pub const MID_ROLE_BASE: usize = 400;
-pub const MID_SESSION_AUTO: usize = 900;
+pub const LISTEN_SCOPES: &[(Option<&str>, &str)] = &[
+    (None,"全部会话 · 双端并行"),
+    (Some("source:opencode"),"仅 OpenCode"),
+    (Some("source:dsh"),"仅 DSH Web"),
+];
 pub const MID_SESSION_BASE: usize = 1000;
 
 // 画布包含透明留白。工作区比画布小时居中显示，避免 clamp 的边界颠倒。
@@ -50,12 +54,6 @@ fn fit_axis(pos: i32, size: i32, start: i32, end: i32) -> i32 {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SessionMenuEntry {
-    pub session_id: String,
-    pub label: String,
-    pub workspace: Option<String>,
-}
 
 #[derive(Clone)]
 struct MovePlan {
@@ -699,7 +697,6 @@ impl Pet {
     pub fn on_context_menu(
         &mut self,
         lparam: LPARAM,
-        sessions: &[SessionMenuEntry],
         selected_session_id: Option<&str>,
     ) -> usize {
         let (sx, sy) = if lparam == 0xFFFF_FFFF {
@@ -714,83 +711,14 @@ impl Pet {
         let h = unsafe { CreatePopupMenu() };
 
         let sub_sessions = unsafe { CreatePopupMenu() };
+        for (index, &(scope,label)) in LISTEN_SCOPES.iter().enumerate() {
+            let checked = if scope == selected_session_id { MF_CHECKED } else { 0 };
+            unsafe { AppendMenuW(sub_sessions, MF_STRING | checked, MID_SESSION_BASE + index, wide(label)); }
+        }
         unsafe {
-            AppendMenuW(
-                sub_sessions,
-                MF_STRING
-                    | if selected_session_id.is_none() {
-                        MF_CHECKED
-                    } else {
-                        0
-                    },
-                MID_SESSION_AUTO,
-                wide("自动 · 最近活跃会话"),
-            );
             AppendMenuW(sub_sessions, MF_SEPARATOR, 0, std::ptr::null());
-        }
-        if sessions.is_empty() {
-            unsafe {
-                AppendMenuW(
-                    sub_sessions,
-                    MF_STRING | MF_GRAYED,
-                    0,
-                    wide("暂未发现可监听会话"),
-                )
-            };
-        } else {
-            // 先按工作区（cwd）分组，再在每组内按最近更新排序展示。
-            let mut groups: Vec<(Option<String>, Vec<(usize, &SessionMenuEntry)>)> = Vec::new();
-            for (index, entry) in sessions.iter().enumerate() {
-                let key = entry.workspace.clone();
-                match groups
-                    .iter_mut()
-                    .find(|(existing, _)| existing.as_ref() == key.as_ref())
-                {
-                    Some((_, entries)) => entries.push((index, entry)),
-                    None => groups.push((key, vec![(index, entry)])),
-                }
-            }
-
-            if groups.len() == 1 {
-                let (workspace, entries) = groups.remove(0);
-                if let Some(path) = workspace.as_deref().filter(|path| !path.trim().is_empty()) {
-                    unsafe {
-                        AppendMenuW(
-                            sub_sessions,
-                            MF_STRING | MF_GRAYED,
-                            0,
-                            wide(&format!(
-                                "工作区 · {}",
-                                crate::app::truncate_menu_text(path, 40)
-                            )),
-                        );
-                        AppendMenuW(sub_sessions, MF_SEPARATOR, 0, std::ptr::null());
-                    };
-                }
-                append_session_entries_to_menu(sub_sessions, &entries, selected_session_id);
-            } else {
-                for (workspace, entries) in groups {
-                    let sub_workspace = unsafe { CreatePopupMenu() };
-                    append_session_entries_to_menu(sub_workspace, &entries, selected_session_id);
-                    let label = workspace_label(workspace.as_deref());
-                    unsafe {
-                        AppendMenuW(
-                            sub_sessions,
-                            MF_STRING | MF_POPUP,
-                            sub_workspace as usize,
-                            wide(&label),
-                        )
-                    };
-                }
-            }
-        }
-        unsafe {
-            AppendMenuW(
-                h,
-                MF_STRING | MF_POPUP,
-                sub_sessions as usize,
-                wide("监听会话"),
-            );
+            AppendMenuW(sub_sessions, MF_STRING, MID_SETTINGS, wide("查找指定会话…"));
+            AppendMenuW(h, MF_STRING | MF_POPUP, sub_sessions as usize, wide("监听范围"));
             AppendMenuW(h, MF_SEPARATOR, 0, std::ptr::null());
         }
 
@@ -1017,56 +945,6 @@ impl Pet {
                 }
             }
         }
-    }
-}
-
-fn append_session_entry(
-    menu: HMENU,
-    entry: &SessionMenuEntry,
-    index: usize,
-    selected_session_id: Option<&str>,
-) {
-    let checked = selected_session_id == Some(entry.session_id.as_str());
-    unsafe {
-        AppendMenuW(
-            menu,
-            MF_STRING | if checked { MF_CHECKED } else { 0 },
-            MID_SESSION_BASE + index,
-            wide(&entry.label),
-        )
-    };
-}
-
-fn workspace_label(workspace: Option<&str>) -> String {
-    match workspace {
-        Some(path) if !path.trim().is_empty() => format!(
-            "工作区 · {}",
-            crate::app::truncate_menu_text(path.trim(), 40)
-        ),
-        _ => "未指定工作区".to_string(),
-    }
-}
-
-fn append_session_entries_to_menu(
-    menu: HMENU,
-    entries: &[(usize, &SessionMenuEntry)],
-    selected_session_id: Option<&str>,
-) {
-    let direct_count = entries.len().min(12);
-    for (index, entry) in entries.iter().take(direct_count) {
-        append_session_entry(menu, entry, *index, selected_session_id);
-    }
-    for (group, chunk) in entries[direct_count..].chunks(18).enumerate() {
-        let more = unsafe { CreatePopupMenu() };
-        for (index, entry) in chunk.iter() {
-            append_session_entry(more, entry, *index, selected_session_id);
-        }
-        let label = if entries.len() - direct_count <= 18 {
-            "更多会话…".to_string()
-        } else {
-            format!("更多会话 {}", group + 1)
-        };
-        unsafe { AppendMenuW(menu, MF_STRING | MF_POPUP, more as usize, wide(&label)) };
     }
 }
 

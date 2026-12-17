@@ -4,7 +4,8 @@ const petId = Number(params.get('pet'))
 let dismissTimer
 let payload
 let currentQuestionIndex = 0
-let activeRequestKey = ''
+let revision = 0
+const drafts = new Map()
 const savedAnswers = new Map()
 
 const eventNames = {
@@ -19,10 +20,11 @@ const eventNames = {
 
 const byId = id => document.getElementById(id)
 
-async function dismissBubble(eventId = payload?.event_id) {
+async function dismissBubble(serial = payload?.serial, rotate = false) {
+  if (!serial || serial !== payload?.serial) return
   clearTimeout(dismissTimer)
   try {
-    await invoke('dismiss_bubble', { petId, eventId: eventId || null })
+    await invoke('dismiss_bubble', { petId, serial, rotate })
   } catch (error) {
     byId('feedback').textContent = String(error)
   }
@@ -221,7 +223,7 @@ function renderCurrentQuestion() {
 }
 
 async function submitAnswers() {
-  const requestId = payload.event_id
+  const requestId = payload.serial
   const buttons = [...document.querySelectorAll('.question-button')]
   buttons.forEach(button => { button.disabled = true })
   byId('feedback').textContent = '正在提交…'
@@ -234,9 +236,9 @@ async function submitAnswers() {
         answers: visibleIndexes().map(i => savedAnswers.get(payload.questions[i].id) || emptyAnswer(payload.questions[i])),
       },
     })
-    byId('feedback').textContent = ''
     await dismissBubble(requestId)
   } catch (error) {
+    if (requestId !== payload?.serial) return
     byId('feedback').textContent = String(error)
     buttons.forEach(button => { button.disabled = false })
   }
@@ -254,7 +256,7 @@ function renderApproval() {
 
   const header = document.createElement('p')
   header.className = 'question-header'
-  header.textContent = payload.session_id.startsWith('oc:') ? 'OpenCode · 仅本次' : '人工审批'
+  header.textContent = '授权仅限本次'
   box.append(header)
 
   const legend = document.createElement('legend')
@@ -277,7 +279,7 @@ function renderApproval() {
 }
 
 async function submitApproval(outcome) {
-  const requestId = payload.event_id
+  const requestId = payload.serial
   const buttons = [...document.querySelectorAll('.question-button')]
   buttons.forEach(button => { button.disabled = true })
   byId('feedback').textContent = outcome === 'allowed-once' ? '正在允许…' : '正在拒绝…'
@@ -290,36 +292,52 @@ async function submitApproval(outcome) {
         outcome,
       },
     })
-    byId('feedback').textContent = ''
     await dismissBubble(requestId)
   } catch (error) {
+    if (requestId !== payload?.serial) return
     byId('feedback').textContent = String(error)
     buttons.forEach(button => { button.disabled = false })
   }
 }
 
 async function render() {
+  const ticket = ++revision
+  const next = await invoke('get_bubble', { petId })
+  if (ticket !== revision) return
+  for (const key of drafts.keys()) if (!next?.pending.includes(key)) drafts.delete(key)
+  if (!next) {
+    clearTimeout(dismissTimer)
+    payload = null
+    savedAnswers.clear()
+    byId('question-form').replaceChildren()
+    return
+  }
+  const cycle = byId('next-bubble')
+  cycle.hidden = next.pending.length < 2
+  cycle.textContent = `待办 ${next.pending.length} · 下一条`
+  if (payload?.serial === next.serial) {
+    payload = next
+    return
+  }
   clearTimeout(dismissTimer)
-  payload = await invoke('get_bubble', { petId })
-  if (!payload) return
-
+  if (payload?.questions.length && next.pending.includes(payload.serial)) {
+    saveCurrentAnswer(false)
+    drafts.set(payload.serial, { index: currentQuestionIndex, answers: new Map(savedAnswers) })
+  }
+  payload = next
+  const draft = drafts.get(payload.serial)
+  currentQuestionIndex = draft?.index ?? 0
+  savedAnswers.clear()
+  draft?.answers.forEach((v, k) => savedAnswers.set(k, v))
   const isQuestion = payload.questions.length > 0 && Boolean(payload.event_id)
   const isApproval = Boolean(payload.approval) && Boolean(payload.event_id)
   const isInteractive = isQuestion || isApproval
-  const requestKey = isQuestion
-    ? `q:${payload.session_id}:${payload.event_id}`
-    : isApproval
-      ? `a:${payload.session_id}:${payload.event_id}:${payload.approval.id}`
-      : ''
-  if (requestKey !== activeRequestKey) {
-    activeRequestKey = requestKey
-    currentQuestionIndex = 0
-    savedAnswers.clear()
-  }
 
   document.documentElement.dataset.event = payload.event_key
-  byId('event-kind').textContent = eventNames[payload.event_key] || '悄悄告诉你'
-  byId('title').textContent = payload.title
+  byId('event-kind').textContent = payload.context || eventNames[payload.event_key] || '悄悄告诉你'
+  byId('event-kind').title = payload.context || ''
+  byId('title').textContent = payload.session_id.startsWith('oc:')
+    ? payload.title.replace(/^OpenCode · /, '') : payload.title
   byId('title').title = payload.title
   byId('body').textContent = payload.body
   byId('body').hidden = isInteractive || !payload.body
@@ -334,10 +352,11 @@ async function render() {
   } else if (isApproval) {
     renderApproval()
   } else {
-    dismissTimer = setTimeout(() => dismissBubble(null), 4600)
+    dismissTimer = setTimeout(() => dismissBubble(next.serial), next.notices > 1 ? 2600 : 4600)
   }
 }
 
+byId('next-bubble').addEventListener('click', () => dismissBubble(payload?.serial, true))
 byId('close-bubble').addEventListener('click', () => dismissBubble())
 window.addEventListener('dsh-bubble-refresh', render)
 render()
