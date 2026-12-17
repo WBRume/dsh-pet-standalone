@@ -389,6 +389,7 @@ textarea:focus {
 
 .tool-chip {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 7px;
   margin-top: 2px;
@@ -400,6 +401,8 @@ textarea:focus {
 
 .tool-badge {
   flex: 0 0 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 2px 6px;
   border-radius: 6px;
   background: rgba(217, 144, 33, 0.16);
@@ -410,6 +413,7 @@ textarea:focus {
 }
 
 .tool-reason {
+  flex: 1 1 145px;
   min-width: 0;
   font-family: "Cascadia Code", Consolas, monospace;
   font-size: 11px;

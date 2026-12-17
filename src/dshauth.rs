@@ -18,6 +18,8 @@ const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone)]
 struct CachedCookie {
+    /// 同一地址更换令牌后，不能用旧登录态验证新令牌。
+    token: String,
     /// `name=value` 形式，可直接放进 `Cookie` 头。
     value: String,
     minted_at: Instant,
@@ -86,13 +88,6 @@ pub fn exchange_cookie(authority: &str, token: &str) -> Result<String, String> {
 
 /// 取当前可用的 `Cookie` 头；优先使用缓存，未命中则用设置中的令牌交换。
 pub fn cookie_header(authority: &str, token: Option<&str>) -> Result<String, String> {
-    if let Ok(map) = cache().lock() {
-        if let Some(cached) = map.get(authority) {
-            if cached.minted_at.elapsed() < CACHE_TTL {
-                return Ok(cached.value.clone());
-            }
-        }
-    }
     let token = token
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -100,17 +95,28 @@ pub fn cookie_header(authority: &str, token: Option<&str>) -> Result<String, Str
             "DSH Web 已开启令牌认证：请在设置中粘贴 dsh web 启动输出的 URL（或其中 token 参数）"
                 .to_string()
         })?;
+    if let Some(cookie) = cached_cookie(authority, token) {
+        return Ok(cookie);
+    }
     let cookie = exchange_cookie(authority, token)?;
     if let Ok(mut map) = cache().lock() {
         map.insert(
             authority.to_string(),
             CachedCookie {
+                token: token.to_owned(),
                 value: cookie.clone(),
                 minted_at: Instant::now(),
             },
         );
     }
     Ok(cookie)
+}
+
+fn cached_cookie(authority: &str, token: &str) -> Option<String> {
+    let map = cache().lock().ok()?;
+    let cached = map.get(authority)?;
+    (cached.token == token && cached.minted_at.elapsed() < CACHE_TTL)
+        .then(|| cached.value.clone())
 }
 
 /// 认证被拒（401）后丢弃缓存，下一次请求重新交换。
@@ -146,6 +152,23 @@ mod tests {
         assert_eq!(extract_token("   "), None);
         assert_eq!(extract_token("http://example.test/a"), None);
         assert_eq!(extract_token("两段 token"), None);
+    }
+
+    #[test]
+    fn changing_or_removing_token_cannot_reuse_a_previous_login() {
+        let authority = "test-token-change:3080";
+        cache().lock().unwrap().insert(
+            authority.into(),
+            CachedCookie {
+                token: "first".into(),
+                value: "session=example".into(),
+                minted_at: Instant::now(),
+            },
+        );
+        assert_eq!(cached_cookie(authority, "first").as_deref(), Some("session=example"));
+        assert!(cached_cookie(authority, "second").is_none());
+        assert!(cookie_header(authority, None).is_err());
+        invalidate_cookie(authority);
     }
 
     #[test]

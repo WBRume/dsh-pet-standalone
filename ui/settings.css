@@ -418,6 +418,7 @@ button:disabled { cursor: wait; opacity: .55; transform: none; }
 
 .session-drawer {
   grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
   padding: 10px;
   border-radius: 11px;
   background: rgba(238, 244, 255, 0.78);
@@ -428,6 +429,7 @@ button:disabled { cursor: wait; opacity: .55; transform: none; }
 
 .session-results {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   font-size: 12px;
   color: #5C72A6;
@@ -435,6 +437,7 @@ button:disabled { cursor: wait; opacity: .55; transform: none; }
 
 .session-results button {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
