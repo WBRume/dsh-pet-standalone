@@ -22,9 +22,10 @@ pub const MOVE_LEAD_SEC: f64 = 2.0;
 pub const MOVE_TAIL_SEC: f64 = 2.0;
 
 pub const DRAG_THRESHOLD: f64 = 5.0;
-pub const DEFAULT_SCALE: f64 = 0.5; // 默认最小尺寸：高分屏下 640×360 源分辨率 1:1 输出最清晰
+pub const DEFAULT_SCALE: f64 = 0.85;
+pub const MAX_SCALE: f64 = 2.0;
 pub const CORNER_MARGIN: f64 = 24.0;
-pub const SCALE_STEPS: [f64; 4] = [0.5, 0.72, 0.85, 1.0];
+pub const SCALE_STEPS: [f64; 8] = [0.5, 0.72, DEFAULT_SCALE, 1.0, 1.25, 1.5, 1.75, MAX_SCALE];
 
 // 多形象
 pub const DEFAULT_CHARACTER: &str = "shenshen";

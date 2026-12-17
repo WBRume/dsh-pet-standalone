@@ -209,7 +209,7 @@ fn load_builtin_shenshen() -> Option<RoleAssets> {
     let mut videos: HashMap<String, Rc<WebM>> = HashMap::new();
     for (name, start, len) in crate::assets::ANIMS {
         let data = &crate::assets::ASSET_PAK[*start..*start + *len];
-        if let Some(wm) = WebM::parse(data) {
+        if let Some(wm) = WebM::parse_embedded(data) {
             videos.insert(name.to_string(), Rc::new(wm));
         }
     }

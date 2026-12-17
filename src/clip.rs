@@ -93,7 +93,13 @@ impl ClipDecoder {
                 let Some(ad) = self.alpha_dec.as_mut() else {
                     return false;
                 };
-                ad.decode(a)
+                let Some(mask) = ad.decode(a) else {
+                    return false;
+                };
+                if (mask.d_w, mask.d_h) != (color.d_w, color.d_h) {
+                    return false;
+                }
+                Some(mask)
             }
             None => None,
         };
@@ -165,27 +171,37 @@ fn compose_into(
         let u_row = (y >> csy) * us;
         let v_row = (y >> csy) * vs;
         let a_row = if has_alpha { y * as_ } else { 0 };
-        for x in 0..w {
-            let yv = unsafe { *yp.add(y_row + x) } as usize;
-            let u = unsafe { *up.add(u_row + (x >> csx)) } as usize;
-            let v = unsafe { *vp.add(v_row + (x >> csx)) } as usize;
-            let base = ytab[yv];
-            let r = (base + ((409 * (v as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
-            let g = (base
-                - ((100 * (u as i32 - 128) + 128) >> 8)
-                - ((208 * (v as i32 - 128) + 128) >> 8))
-                .clamp(0, 255) as u8;
-            let b = (base + ((516 * (u as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
-            let mut a = 255u8;
-            if has_alpha {
-                a = unsafe { *ap.add(a_row + x) };
+        let mask = if has_alpha {
+            // SAFETY: 已确认 alpha 与主色的显示尺寸一致，只读取当前行的有效宽度。
+            Some(unsafe { std::slice::from_raw_parts(ap.add(a_row), w) })
+        } else {
+            None
+        };
+        for start in (0..w).step_by(16) {
+            let end = (start + 16).min(w);
+            if mask.is_some_and(|row| row[start..end] == [0; 16]) {
+                out[row_off + start * 4..row_off + end * 4].fill(0);
+                continue;
             }
-            // premultiplied alpha
-            let o = row_off + x * 4;
-            out[o] = ((b as u32 * a as u32) >> 8) as u8;
-            out[o + 1] = ((g as u32 * a as u32) >> 8) as u8;
-            out[o + 2] = ((r as u32 * a as u32) >> 8) as u8;
-            out[o + 3] = a;
+            for x in start..end {
+                let yv = unsafe { *yp.add(y_row + x) } as usize;
+                let u = unsafe { *up.add(u_row + (x >> csx)) } as usize;
+                let v = unsafe { *vp.add(v_row + (x >> csx)) } as usize;
+                let base = ytab[yv];
+                let r = (base + ((409 * (v as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
+                let g = (base
+                    - ((100 * (u as i32 - 128) + 128) >> 8)
+                    - ((208 * (v as i32 - 128) + 128) >> 8))
+                    .clamp(0, 255) as u8;
+                let b = (base + ((516 * (u as i32 - 128) + 128) >> 8)).clamp(0, 255) as u8;
+                let a = mask.map_or(255, |row| row[x]);
+                // premultiplied alpha
+                let o = row_off + x * 4;
+                out[o] = ((b as u32 * a as u32) >> 8) as u8;
+                out[o + 1] = ((g as u32 * a as u32) >> 8) as u8;
+                out[o + 2] = ((r as u32 * a as u32) >> 8) as u8;
+                out[o + 3] = a;
+            }
         }
     }
 }

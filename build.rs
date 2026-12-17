@@ -46,6 +46,7 @@ fn main() {
     fs::write(out_dir.join("assets_gen.rs"), code).unwrap();
 
     println!("cargo:rerun-if-changed=assets/videos");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
     println!(
         "cargo:rustc-link-search=native={}",
         manifest.join("vendor_libvpx/x64/Release").display()

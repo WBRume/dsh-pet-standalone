@@ -40,6 +40,16 @@ pub const MID_ROLE_BASE: usize = 400;
 pub const MID_SESSION_AUTO: usize = 900;
 pub const MID_SESSION_BASE: usize = 1000;
 
+// 画布包含透明留白。工作区比画布小时居中显示，避免 clamp 的边界颠倒。
+fn fit_axis(pos: i32, size: i32, start: i32, end: i32) -> i32 {
+    let free = end - start - size;
+    if free < 0 {
+        start + free / 2
+    } else {
+        pos.clamp(start, start + free)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionMenuEntry {
     pub session_id: String,
@@ -204,6 +214,10 @@ impl Pet {
             }
         }
         self.cancel_move();
+        // 切走时立即释放上一段的 VP9 参考帧，避免每个动作都常驻两组高清帧。
+        if let Some(previous) = self.clips.get_mut(&self.cur_anim) {
+            previous.seek(0);
+        }
         self.cur_anim = name.to_string();
         if let Some(clip) = self.clips.get_mut(&self.cur_anim) {
             clip.seek(0);
@@ -394,10 +408,10 @@ impl Pet {
     }
 
     pub fn go_corner(&mut self) {
-        let (_, _, rx, ry) = self.avail_rect();
+        let (lx, ly, rx, ry) = self.avail_rect();
         let (wx, wh) = self.window_size();
-        let x = rx - wx - state::CORNER_MARGIN.round() as i32;
-        let y = ry - wh;
+        let x = fit_axis(rx - wx - state::CORNER_MARGIN.round() as i32, wx, lx, rx);
+        let y = fit_axis(ry - wh, wh, ly, ry);
         self.win.move_to(x, y);
         // 位置保存由 App 统一处理
     }
@@ -409,8 +423,8 @@ impl Pet {
             (Some(rxv), Some(ryv)) => {
                 let x = lx + (rxv * (rx - lx) as f64) as i32 - wx / 2;
                 let y = ly + (ryv * (ry - ly) as f64) as i32 - wh / 2;
-                let x = x.clamp(lx, rx - wx);
-                let y = y.clamp(ly, ry - wh);
+                let x = fit_axis(x, wx, lx, rx);
+                let y = fit_axis(y, wh, ly, ry);
                 self.win.move_to(x, y);
             }
             _ => self.go_corner(),
@@ -440,11 +454,15 @@ impl Pet {
         if (s - self.scale).abs() < 1e-6 {
             return;
         }
-        let old_bottom = self.win.get_rect().3;
+        self.cancel_move();
+        let old = self.win.get_rect();
+        let (lx, ly, rx, ry) = crate::monitor::work_area_for_rect(old);
         self.scale = s;
         let (wx, wh) = self.window_size();
+        let x = fit_axis(old.0 + (old.2 - old.0 - wx) / 2, wx, lx, rx);
+        let y = fit_axis(old.3 - wh, wh, ly, ry);
         self.win.resize(wx, wh);
-        self.win.move_to(self.win.get_rect().0, old_bottom - wh + 1);
+        self.win.move_to(x, y);
         self.render_current();
     }
 
@@ -552,21 +570,19 @@ impl Pet {
             return;
         }
         let (dw, dh) = self.window_size();
-        let pad = (state::PAD * self.scale).round() as usize;
-        let required = w * (h + state::PAD as usize) * 4;
+        // 用解码帧的行数换算原画布的留白，保持不同分辨率下的比例。
+        // 窗口已按档位和 DPI 缩放，源帧留白保持固定比例，避免放大后裁掉底部。
+        let pad = (state::PAD * h as f64 / state::CANVAS_H).round() as usize;
+        let required = w * (h + pad) * 4;
         if self.render_buf.len() != required {
             self.render_buf.resize(required, 0);
         }
         let dst_h = self.render_buf.len() / (w * 4);
-        self.render_buf.fill(0);
-        for y in 0..h {
-            if pad + y >= dst_h {
-                break;
-            }
-            let s = y * w * 4;
-            let d = (pad + y) * w * 4;
-            self.render_buf[d..d + w * 4].copy_from_slice(&self.decoded_frame_buf[s..s + w * 4]);
-        }
+        let start = pad.min(dst_h) * w * 4;
+        let len = (required - start).min(w * h * 4);
+        self.render_buf[..start].fill(0);
+        self.render_buf[start..start + len].copy_from_slice(&self.decoded_frame_buf[..len]);
+        self.render_buf[start + len..].fill(0);
         self.win.resize(dw, dh);
         self.win
             .present(&self.render_buf, w, dst_h, self.facing_right);
@@ -920,8 +936,7 @@ impl Pet {
         unsafe { AppendMenuW(h, MF_STRING, MID_SETTINGS, wide("设置…")) };
         let sub_scale = unsafe { CreatePopupMenu() };
         for (i, s) in state::SCALE_STEPS.iter().enumerate() {
-            // 尺寸是相对 640×360 源分辨率的倍数，物理像素随 DPI 变化，
-            // 用百分比标注（50% = 源分辨率的一半），避免与 DPI 混淆
+            // 百分比相对 640×360 逻辑画布，物理像素随 DPI 变化。
             let pct = (s * 100.0).round() as i32;
             let checked = (self.scale - s).abs() < 0.02;
             unsafe {
@@ -997,11 +1012,8 @@ impl Pet {
                     if i < self.cats.turns.len() {
                         self.switch_anim(&self.cats.turns[i].clone());
                     }
-                } else if id >= MID_SCALE_BASE && id < MID_SCALE_BASE + 10 {
-                    let i = id - MID_SCALE_BASE;
-                    if i < state::SCALE_STEPS.len() {
-                        self.change_scale(state::SCALE_STEPS[i]);
-                    }
+                } else if (MID_SCALE_BASE..MID_SCALE_BASE + state::SCALE_STEPS.len()).contains(&id) {
+                    self.change_scale(state::SCALE_STEPS[id - MID_SCALE_BASE]);
                 }
             }
         }
@@ -1080,4 +1092,17 @@ fn wide(s: &str) -> *const u16 {
     let ptr = v.as_ptr();
     std::mem::forget(v);
     ptr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_axis;
+
+    #[test]
+    fn large_scale_fits_work_area_or_centers_oversized_canvas() {
+        assert_eq!(fit_axis(1256, 1280, 0, 1920), 640);
+        assert_eq!(fit_axis(-1600, 1280, -1920, 0), -1600);
+        assert_eq!(fit_axis(0, 780, 0, 720), -30);
+        assert_eq!(fit_axis(0, 1280, -1024, 0), -1152);
+    }
 }

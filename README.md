@@ -2,7 +2,11 @@
 
 把 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 插件里的桌宠重构为**单 exe 桌面宠物**，
 桌宠主体继续使用 **Rust + Win32 原生 API**，并由 **Tauri 2** 承载设置页和任务气泡；程序直接解码
-上游 51 段 640×360 透明 WebM（VP9 + alpha），同时接入 DeepSeek Harness（DSH）本地事件流。
+51 段 2560×1440、48 fps 的透明 WebM（VP9 + alpha），同时接入 DeepSeek Harness（DSH）本地事件流。
+
+内置动画由原视频离线超分、补帧和去绿边制成。48 段使用[上游 720p 源片](https://github.com/PC2005-cloud/dsh-pet/releases/tag/assets-videos)，
+「中秋赏月吃月饼」「小幅度原地 360 度旋转展示」「被落叶淹没」使用本项目原版 WebM，以保留原有动作。
+播放器直接按视频时间码解码，运行时无需超分或补帧模型。
 
 > **声明与致谢**：素材动画、动画链行为模型、交互设计均来自 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 与
 > [dsh-pet-indesktop](https://github.com/MerZlin/dsh-pet-indesktop)（原 Python 版），特此声明并致谢。
@@ -27,7 +31,8 @@
 - **鼠标穿透**：`WM_NCHITTEST` 按像素 alpha（<128 穿透），等效原版命中层
 - **点击回应**：待机时点击随机播 3 种回应动画
 - **拖拽**：`SetCapture` 捕获鼠标 + 全局坐标跟手，快速拖拽不丢事件
-- **右键菜单**：设置 / 播放任意动画 / 切换角色 / 回到右下角 / 置顶 / 不移动 / 开机自启 / 4 档大小 / 生成新桌宠 / 删除此桌宠
+- **右键菜单**包含设置、播放任意动画、切换角色、回到右下角、置顶、不移动、开机自启、大小、生成新桌宠和删除此桌宠。
+- **大小**可选 50%、72%、85%、100%、125%、150%、175% 和 200%。新桌宠默认 85%，已有桌宠启动时恢复上次保存的大小。
 - **系统托盘**：设置、显示/隐藏全部、切换角色、生成新桌宠、开机自启、退出
 - **开机自启**：HKCU\...\Run 注册表键（无需管理员）
 - **VP9 alpha 解码**：静态链接 libvpx，主色 + BlockAdditional alpha 双路解码合成 RGBA

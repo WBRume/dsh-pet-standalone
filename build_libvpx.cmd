@@ -8,7 +8,7 @@ echo [OK] vcvars loaded
 cd /d C:\allsoftware\devs\ds-pet\vendor_libvpx
 
 echo [STEP 1] configure
-bash -c "./configure --target=x86_64-win64-vs16 --enable-external-build --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-vp8-decoder --disable-vp8-encoder --disable-vp9-encoder --size-limit=640x360 --disable-install-bins --disable-install-srcs --disable-avx512 2>&1"
+bash -c "./configure --target=x86_64-win64-vs16 --enable-external-build --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-vp8-decoder --disable-vp8-encoder --disable-vp9-encoder --size-limit=2560x1440 --disable-install-bins --disable-install-srcs --disable-avx512 2>&1"
 if errorlevel 1 (
   echo [FAIL] configure failed
   exit /b 1

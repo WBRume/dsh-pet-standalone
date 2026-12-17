@@ -9,6 +9,8 @@
 //!       BlockGroup { Block (VP9 主色), BlockAdditions(0x75A1) { BlockMore(0xA6)
 //!                    { BlockAddID(0xEE), BlockAdditional(0xA5) = VP9 灰度 alpha 帧 } } }
 
+use std::borrow::Cow;
+
 pub const EBML: u64 = 0x1A45DFA3;
 pub const SEGMENT: u64 = 0x18538067;
 pub const INFO: u64 = 0x1549A966;
@@ -36,8 +38,8 @@ pub const BLOCK_ADDITIONAL: u64 = 0xA5;
 #[derive(Clone)]
 pub struct Frame {
     pub timecode_ms: u64,
-    pub video: Vec<u8>,
-    pub alpha: Option<Vec<u8>>,
+    pub video: Cow<'static, [u8]>,
+    pub alpha: Option<Cow<'static, [u8]>>,
 }
 
 /// 解析后的 WebM 动画。
@@ -97,7 +99,7 @@ mod tests {
                 .iter()
                 .map(|timecode_ms| Frame {
                     timecode_ms: *timecode_ms,
-                    video: Vec::new(),
+                    video: Vec::new().into(),
                     alpha: None,
                 })
                 .collect(),
@@ -117,6 +119,16 @@ mod tests {
     fn duration_is_relative_to_first_timestamp() {
         let webm = webm_with_timestamps(&[100, 142, 183]);
         assert_eq!(webm.duration_ms(), 125);
+    }
+
+    #[test]
+    fn full_clip_timing_at_48_fps() {
+        let timestamps: Vec<_> = (0..482).map(|i| (i * 1000 + 24) / 48).collect();
+        let mut webm = webm_with_timestamps(&timestamps);
+        webm.fps = super::estimate_fps(&webm.frames);
+        assert!((webm.fps - 48.0).abs() < 0.01);
+        assert_eq!(webm.duration_ms(), 10042);
+        assert_eq!(webm.due_frame_end(0, 1000), 49);
     }
 }
 
@@ -216,8 +228,8 @@ fn parse_block_payload(data: &[u8]) -> Option<(u64, i64, bool, &[u8])> {
 
 /// 解析 alpha 的 BlockAdditions：BlockMore > BlockAddID + BlockAdditional。
 /// 返回 alpha VP9 帧数据。
-fn parse_block_additions(data: &[u8]) -> Option<Vec<u8>> {
-    let mut alpha: Option<Vec<u8>> = None;
+fn parse_block_additions(data: &[u8]) -> Option<&[u8]> {
+    let mut alpha = None;
     walk(data, 0, data.len(), &mut |id, payload, plen| {
         if id == BLOCK_MORE {
             // 在 BlockMore 里找 BlockAdditional (0xA5)
@@ -227,7 +239,7 @@ fn parse_block_additions(data: &[u8]) -> Option<Vec<u8>> {
                 plen,
                 &mut |id2, p2, l2| {
                     if id2 == BLOCK_ADDITIONAL {
-                        alpha = Some(data[payload + p2..payload + p2 + l2].to_vec());
+                        alpha = Some(&data[payload + p2..payload + p2 + l2]);
                         false // 只取第一个
                     } else {
                         true
@@ -243,6 +255,18 @@ fn parse_block_additions(data: &[u8]) -> Option<Vec<u8>> {
 impl WebM {
     /// 从完整 webm 字节解析。
     pub fn parse(data: &[u8]) -> Option<WebM> {
+        Self::parse_with(data, |packet| Cow::Owned(packet.to_vec()))
+    }
+
+    /// 内置素材在程序运行期间始终有效，直接把压缩帧交给解码器，避免复制整套视频。
+    pub fn parse_embedded(data: &'static [u8]) -> Option<WebM> {
+        Self::parse_with(data, Cow::Borrowed)
+    }
+
+    fn parse_with<'a>(
+        data: &'a [u8],
+        packet: impl Fn(&'a [u8]) -> Cow<'static, [u8]>,
+    ) -> Option<WebM> {
         let mut seg: Option<(usize, usize)> = None;
         walk(data, 0, data.len(), &mut |id, payload, plen| {
             if id == SEGMENT {
@@ -308,14 +332,14 @@ impl WebM {
                                     let tms = timecode_ms(cluster_timecode + tc, timecode_scale);
                                     block_data.push(Frame {
                                         timecode_ms: tms,
-                                        video: vdata.to_vec(),
+                                        video: packet(vdata),
                                         alpha: None,
                                     });
                                 }
                             }
                             BLOCK_GROUP => {
-                                let mut video: Option<Vec<u8>> = None;
-                                let mut alpha: Option<Vec<u8>> = None;
+                                let mut video = None;
+                                let mut alpha = None;
                                 let mut tc: i64 = 0;
                                 walk(data, p2, l2, &mut |id3, p3, l3| match id3 {
                                     BLOCK => {
@@ -323,12 +347,13 @@ impl WebM {
                                             parse_block_payload(&data[p3..p3 + l3])
                                         {
                                             tc = t2;
-                                            video = Some(vd.to_vec());
+                                            video = Some(packet(vd));
                                         }
                                         true
                                     }
                                     BLOCK_ADDITIONS => {
-                                        alpha = parse_block_additions(&data[p3..p3 + l3]);
+                                        alpha =
+                                            parse_block_additions(&data[p3..p3 + l3]).map(&packet);
                                         true
                                     }
                                     _ => true,
@@ -356,23 +381,8 @@ impl WebM {
         if frames.is_empty() {
             return None;
         }
-        // 帧率：取相邻时间码差的中位数；素材为 24fps，兜底 24。
         frames.sort_by_key(|f| f.timecode_ms);
-        let mut fps = 24.0;
-        if frames.len() > 2 {
-            let mut deltas: Vec<u64> = frames
-                .windows(2)
-                .map(|w| w[1].timecode_ms.saturating_sub(w[0].timecode_ms))
-                .filter(|d| *d > 0)
-                .collect();
-            if !deltas.is_empty() {
-                deltas.sort();
-                let med = deltas[deltas.len() / 2];
-                if med > 0 {
-                    fps = 1000.0 / med as f64;
-                }
-            }
-        }
+        let fps = estimate_fps(&frames);
 
         Some(WebM {
             width,
@@ -385,6 +395,24 @@ impl WebM {
     /// 解析帧率修正后返回。默认解析即可。
     pub fn parse_strict(data: &[u8]) -> Option<WebM> {
         WebM::parse(data)
+    }
+}
+
+fn estimate_fps(frames: &[Frame]) -> f64 {
+    let mut deltas: Vec<_> = frames
+        .windows(2)
+        .map(|w| w[1].timecode_ms - w[0].timecode_ms)
+        .filter(|d| *d > 0)
+        .collect();
+    if deltas.is_empty() {
+        return 24.0;
+    }
+    // 48 fps 的毫秒时间码交替相差 20 或 21，单取中位数会误报为 47.6 fps。
+    deltas.sort_unstable();
+    if deltas[deltas.len() - 1] - deltas[0] <= 1 {
+        1000.0 * deltas.len() as f64 / deltas.iter().sum::<u64>() as f64
+    } else {
+        1000.0 / deltas[deltas.len() / 2] as f64
     }
 }
 

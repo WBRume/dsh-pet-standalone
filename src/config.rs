@@ -241,6 +241,8 @@ impl Config {
         for pet in &mut self.pets {
             if !pet.scale.is_finite() || pet.scale <= 0.0 {
                 pet.scale = PetConfig::default().scale;
+            } else {
+                pet.scale = pet.scale.min(crate::state::MAX_SCALE);
             }
             if pet.facing != "left" && pet.facing != "right" {
                 pet.facing = "left".to_string();
@@ -301,6 +303,17 @@ pub fn config_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_defaults_and_saved_choices() {
+        let pet: PetConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(pet.scale, 0.85);
+        assert_eq!(crate::state::SCALE_STEPS, [0.5, 0.72, 0.85, 1.0, 1.25, 1.5, 1.75, 2.0]);
+        for scale in crate::state::SCALE_STEPS {
+            let saved = format!(r#"{{"scale":{scale}}}"#);
+            assert_eq!(serde_json::from_str::<PetConfig>(&saved).unwrap().scale, scale);
+        }
+    }
 
     #[test]
     fn legacy_pet_config_gains_dsh_defaults() {

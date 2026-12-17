@@ -15,13 +15,20 @@ fn main() {
     let mut fail = 0;
     for (name, start, len) in ANIMS {
         let data = &ASSET_PAK[*start..*start + *len];
-        let w = webm::WebM::parse(data);
+        let w = webm::WebM::parse_embedded(data);
         match w {
             Some(wm) => {
                 ok += 1;
                 total_frames += wm.frames.len();
-                if wm.frames.is_empty() {
-                    println!("[WARN] {} 无帧", name);
+                assert_eq!((wm.width, wm.height), (2560, 1440), "{name}");
+                assert!(!wm.frames.is_empty(), "{name} 无帧");
+                for (i, frame) in wm.frames.iter().enumerate() {
+                    assert!(frame.alpha.is_some(), "{name} 第 {i} 帧缺少透明通道");
+                    let expected_ms = (i as u64 * 1000 + 24) / 48;
+                    assert!(
+                        frame.timecode_ms.abs_diff(expected_ms) <= 1,
+                        "{name} 第 {i} 帧时间码异常"
+                    );
                 }
             }
             None => {
@@ -45,6 +52,7 @@ fn main() {
         total_frames
     );
 
+    assert_eq!(fail, 0);
     // 2. 待机动画解码第一帧，验证 alpha
     let target = "待机呼吸休闲";
     let (_, start, len) = ANIMS.iter().find(|(n, _, _)| *n == target).unwrap();
@@ -123,12 +131,13 @@ fn main() {
     assert!(a255 > 0, "没有完全不透明像素，解码可能失败");
     assert!(a0 < total, "全透明帧");
 
-    // 3. 连续解码 10 帧测性能
+    // 3. 连续解码一秒，复用实际播放器的缓冲区。
+    let mut frame = frame;
     let t0 = std::time::Instant::now();
     let mut n = 0;
-    while let Some(_) = dec.next_frame() {
+    while dec.next_frame_into(&mut frame) {
         n += 1;
-        if n >= 20 {
+        if n >= 48 {
             break;
         }
     }
@@ -139,6 +148,7 @@ fn main() {
         dur,
         dur as f64 / n as f64
     );
-    assert!((dur as f64 / n as f64) < 40.0, "解码性能不足，达不到 24fps");
+    assert_eq!(n, 48);
+    assert!(dur < 1000, "解码性能不足，达不到 48fps");
     println!("\n=== 解码管线验证通过 ===");
 }
