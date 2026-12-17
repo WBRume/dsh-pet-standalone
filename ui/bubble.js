@@ -9,14 +9,22 @@ const drafts = new Map()
 const savedAnswers = new Map()
 
 const eventNames = {
-  task_started: '认真开工中',
-  task_completed: '做好啦',
-  question_pending: '想问问你',
-  approval_pending: '需要你审批',
-  agent_error: '呜哇，出错了',
-  background_job_completed: '后台有好消息',
-  session_binding: '我会看着这里',
+  task_started: '任务开始',
+  task_completed: '任务完成',
+  question_pending: '待答问题',
+  approval_pending: '待审批',
+  agent_error: '执行异常',
+  background_job_completed: '后台任务',
+  session_binding: '监听范围',
 }
+
+const fillerBodies = new Set([
+  '我开始认真处理啦',
+  '这一回合已经完成',
+  '正在处理任务',
+  '请回答问题',
+  '此请求只允许本次执行',
+])
 
 const byId = id => document.getElementById(id)
 
@@ -80,7 +88,8 @@ function renderQuestion(question, answer) {
 
   if (question.field && question.options.length && !question.field.custom) return fieldset
   const custom = document.createElement('textarea')
-  custom.placeholder = question.field?.placeholder || (question.options.length ? '或输入其他答案' : '输入你的回答')
+  custom.rows = 1
+  custom.placeholder = question.field?.placeholder || (question.options.length ? '或输入其他想法' : '输入你的回答')
   custom.dataset.custom = question.id
   custom.value = answer.custom || ''
   if (!question.multi_select) {
@@ -207,9 +216,9 @@ function renderCurrentQuestion() {
   const updateProgress = () => {
     const indexes = visibleIndexes()
     const step = indexes.indexOf(currentQuestionIndex) + 1
-    progressText.textContent = `问题 ${step} / ${indexes.length}`
+    progressText.textContent = `${step} / ${indexes.length}`
     progressTrack.style.setProperty('--progress', `${step / indexes.length * 100}%`)
-    advance.textContent = step === indexes.length ? '提交回答' : '下一题'
+    advance.textContent = step === indexes.length ? '提交' : '下一题'
   }
   if (question.field) {
     const onChange = () => {
@@ -254,20 +263,19 @@ function renderApproval() {
   const box = document.createElement('div')
   box.className = 'question question-enter'
 
-  const header = document.createElement('p')
-  header.className = 'question-header'
-  header.textContent = '授权仅限本次'
-  box.append(header)
-
-  const legend = document.createElement('legend')
-  legend.textContent = `是否允许 ${approval.tool_name} 执行？`
-  box.append(legend)
-
-  const detail = document.createElement('p')
-  detail.className = 'question-detail'
-  detail.textContent = approval.reason || '该操作需要你的确认后才能继续'
-  box.append(detail)
-
+  const chip = document.createElement('div')
+  chip.className = 'tool-chip'
+  const badge = document.createElement('span')
+  badge.className = 'tool-badge'
+  badge.textContent = approval.tool_name
+  chip.append(badge)
+  if (approval.reason) {
+    const reason = document.createElement('span')
+    reason.className = 'tool-reason'
+    reason.textContent = approval.reason
+    chip.append(reason)
+  }
+  box.append(chip)
   questionArea.append(box)
 
   const actions = document.createElement('div')
@@ -334,13 +342,19 @@ async function render() {
   const isInteractive = isQuestion || isApproval
 
   document.documentElement.dataset.event = payload.event_key
-  byId('event-kind').textContent = payload.context || eventNames[payload.event_key] || '悄悄告诉你'
+  byId('event-kind').textContent = payload.context || eventNames[payload.event_key] || '提示'
   byId('event-kind').title = payload.context || ''
-  byId('title').textContent = payload.session_id.startsWith('oc:')
+  const cleanTitle = payload.session_id.startsWith('oc:')
     ? payload.title.replace(/^OpenCode · /, '') : payload.title
+  byId('title').textContent = isApproval ? '需要审批' : cleanTitle
   byId('title').title = payload.title
-  byId('body').textContent = payload.body
-  byId('body').hidden = isInteractive || !payload.body
+  byId('title').hidden = isQuestion && cleanTitle === '待答问题'
+
+  const bodyText = (payload.body || '').trim()
+  const showBody = !isInteractive && Boolean(bodyText) && !fillerBodies.has(bodyText)
+  byId('body').textContent = showBody ? bodyText : ''
+  byId('body').hidden = !showBody
+
   byId('close-bubble').hidden = !isInteractive
   byId('feedback').textContent = ''
 

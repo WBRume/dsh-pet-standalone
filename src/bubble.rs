@@ -8,9 +8,9 @@ use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBu
 use crate::dsh::{ApprovalItem, DshAction, QuestionItem};
 
 const NOTICE_WIDTH: u32 = 300;
-const NOTICE_HEIGHT: u32 = 132;
+const NOTICE_HEIGHT: u32 = 144;
 const QUESTION_WIDTH: u32 = 388;
-const QUESTION_HEIGHT: u32 = 300;
+const QUESTION_HEIGHT: u32 = 336;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct BubblePayload {

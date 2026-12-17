@@ -700,8 +700,8 @@ fn action_from_session_event(payload: &Value, session_id: String) -> Option<DshA
     let event = payload.get("event")?;
     let event_type = event.get("type")?.as_str()?;
     let (event_key, title, body) = match event_type {
-        "turn/start" => ("task_started", "任务开始", "我开始认真处理啦".to_string()),
-        "turn/end" => ("task_completed", "任务完成", "这一回合已经完成".to_string()),
+        "turn/start" => ("task_started", "任务开始", String::new()),
+        "turn/end" => ("task_completed", "任务完成", String::new()),
         _ => return None,
     };
     Some(DshAction {

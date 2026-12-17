@@ -55,8 +55,8 @@ pub(super) fn translate(v: &Value) -> Option<Event> {
     let mut rpc_id = None;
     let mut job_id = None;
     let (event_key, title, body) = match kind {
-        "session.execution.started" => ("task_started", "开始工作", "正在处理任务"),
-        "session.execution.succeeded" => ("task_completed", "任务完成", "这一回合已经完成"),
+        "session.execution.started" => ("task_started", "任务开始", ""),
+        "session.execution.succeeded" => ("task_completed", "任务完成", ""),
         "session.execution.failed" => ("agent_error", "任务失败", "请在 OpenCode 中查看错误详情"),
         "session.execution.interrupted" => ("agent_error", "任务中断", "本次任务已停止"),
         "form.created" => {
@@ -79,7 +79,7 @@ pub(super) fn translate(v: &Value) -> Option<Event> {
                 (
                     "question_pending",
                     item["title"].as_str().unwrap_or("待答问题"),
-                    "请回答问题",
+                    "",
                 )
             }
         }
@@ -104,7 +104,7 @@ pub(super) fn translate(v: &Value) -> Option<Event> {
                 reason: (!reason.is_empty()).then_some(reason),
             });
             rpc_id = Some(id);
-            ("approval_pending", "待审批", "此请求只允许本次执行")
+            ("approval_pending", "需要审批", "")
         }
         "permission.replied" => return Some(Event::Resolved(request("permission", "requestID")?)),
         "form.cancelled" | "form.replied" => return Some(Event::Resolved(request("form", "id")?)),

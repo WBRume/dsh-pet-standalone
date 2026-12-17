@@ -1,12 +1,12 @@
 const invoke = window.__TAURI__.core.invoke
 
 const mappingMeta = [
-  ['task_started', '任务开始', '进入运行状态'],
-  ['task_completed', '任务完成 / 回合结束', '当前回合结束'],
-  ['question_pending', '待答问题', '在气泡中填写回答'],
-  ['approval_pending', '待审批', '允许一次或拒绝'],
-  ['agent_error', '任务异常', '执行失败或中断'],
-  ['background_job_completed', '后台任务完成', '后台作业已结束'],
+  ['task_started', '任务开始'],
+  ['task_completed', '任务完成'],
+  ['question_pending', '待答问题'],
+  ['approval_pending', '待审批'],
+  ['agent_error', '任务异常'],
+  ['background_job_completed', '后台任务完成'],
 ]
 
 let settings
@@ -35,16 +35,23 @@ function renderBindings() {
   for (const pet of settings.pets) {
     const row = document.createElement('div')
     row.className = 'binding-row'
+
     const label = document.createElement('label')
     label.className = 'binding-label'
     label.htmlFor = 'scope-' + pet.pet_id
-    label.innerHTML = `<strong>桌宠 ${pet.pet_id}</strong><small>新会话自动加入监听</small>`
+    label.textContent = `桌宠 ${pet.pet_id}`
+
     const controls = document.createElement('div')
+    controls.className = 'binding-control'
+
     const select = document.createElement('select')
     select.dataset.petId = String(pet.pet_id)
     select.id = label.htmlFor
-    select.append(option('', '全部会话 · 双端并行', true),
-      option('source:opencode', '仅 OpenCode'), option('source:dsh', '仅 DSH Web'))
+    select.append(
+      option('', '全部会话 · 双端并行', true),
+      option('source:opencode', '仅 OpenCode'),
+      option('source:dsh', '仅 DSH Web')
+    )
     const pin = (id, title) => {
       select.querySelector('[data-pin]')?.remove()
       const choice = option(id, title, true)
@@ -56,15 +63,21 @@ function renderBindings() {
       if (pet.session_id.startsWith('source:')) select.value = pet.session_id
       else pin(pet.session_id, '已指定 · ' + pet.session_id)
     }
+
     const details = document.createElement('details')
     details.className = 'session-search'
     const summary = document.createElement('summary')
-    summary.textContent = '查找指定会话'
+    summary.textContent = '指定会话'
+
+    const drawer = document.createElement('div')
+    drawer.className = 'session-drawer'
     const search = document.createElement('input')
     search.type = 'search'
     search.placeholder = '搜索标题、工作目录或会话编号'
     search.setAttribute('aria-label', search.placeholder)
     const results = document.createElement('div')
+    results.className = 'session-results'
+
     let list = []
     const filter = () => {
       const term = search.value.trim().toLowerCase()
@@ -75,7 +88,9 @@ function renderBindings() {
         const button = document.createElement('button')
         button.type = 'button'
         button.title = sessionLabel(session) + ' · ' + session.session_id
-        button.textContent = sessionLabel(session)
+        const titleSpan = document.createElement('span')
+        titleSpan.textContent = sessionLabel(session)
+        button.append(titleSpan)
         button.onclick = () => {
           pin(session.session_id, sessionLabel(session))
           details.open = false
@@ -95,10 +110,11 @@ function renderBindings() {
         }) : []
       ])
       list = [...(oc.value || []), ...(web.value || [])].filter(s => !s.blank)
-        .sort((a,b) => Number(b.running)-Number(a.running) || b.updated_at-a.updated_at)
+        .sort((a, b) => Number(b.running) - Number(a.running) || b.updated_at - a.updated_at)
       filter()
     }
-    details.append(summary, search, results)
+    drawer.append(search, results)
+    details.append(summary, drawer)
     controls.append(select, details)
     row.append(label, controls)
     host.append(row)
@@ -108,12 +124,12 @@ function renderBindings() {
 function renderMappings() {
   const host = byId('mapping-list')
   host.replaceChildren()
-  for (const [key, label, source] of mappingMeta) {
+  for (const [key, label] of mappingMeta) {
     const row = document.createElement('div')
     row.className = 'mapping-row'
-    const text = document.createElement('div')
+    const text = document.createElement('span')
     text.className = 'mapping-label'
-    text.innerHTML = `<strong>${label}</strong><small>${source}</small>`
+    text.textContent = label
     const select = document.createElement('select')
     select.dataset.mapping = key
     for (const animation of settings.animations) {
@@ -128,17 +144,17 @@ async function refreshSessions() {
   const button = byId('refresh-button')
   const feedback = byId('connection-feedback')
   button.disabled = true
-  feedback.className = ''
-  feedback.textContent = '正在连接并读取会话…'
+  feedback.className = 'feedback'
+  feedback.textContent = '正在连接…'
   try {
     const sessions = await invoke('list_sessions', {
       address: byId('address').value.trim(),
       webToken: byId('web-token').value.trim() || null,
     })
-    feedback.className = 'success'
-    feedback.textContent = `连接成功，发现 ${sessions.length} 个会话`
+    feedback.className = 'feedback success'
+    feedback.textContent = `连接成功 · ${sessions.length} 个会话`
   } catch (error) {
-    feedback.className = 'error'
+    feedback.className = 'feedback error'
     feedback.textContent = String(error)
   } finally {
     button.disabled = false
@@ -148,9 +164,11 @@ async function refreshSessions() {
 async function pollStatus() {
   try {
     const oc = await invoke('opencode_status')
-    byId('oc-dot').className = 'status-dot' + (oc.connected ? ' connected' : oc.error ? ' error' : '')
+    const ocStateClass = 'status-dot' + (oc.connected ? ' connected' : oc.error ? ' error' : '')
+    byId('oc-dot').className = ocStateClass
+    byId('oc-detail-dot').className = ocStateClass
     byId('oc-label').textContent = 'OpenCode · ' + (oc.connected ? '监听中' : oc.error ? '连接异常' : oc.paired ? '连接中' : '未配对')
-    byId('oc-detail').textContent = oc.error || (oc.paired ? `${oc.address} · ${oc.running} 运行中 · ${oc.count} 个会话` : '支持本机 2.x 服务')
+    byId('oc-detail').textContent = oc.error || (oc.paired ? `${oc.address} · ${oc.running} 运行 / ${oc.count} 会话` : '未配对')
     byId('oc-forget').hidden = !oc.paired
     byId('oc-pair').textContent = oc.paired ? '重新配对' : '自动配对'
 
@@ -159,20 +177,23 @@ async function pollStatus() {
     const label = byId('status-label')
     const detail = byId('status-detail')
     dot.className = 'status-dot'
+    detail.className = 'status-meta'
     if (!settings.dsh_enabled) {
+      dot.classList.add('off')
       label.textContent = 'DSH Web · 已关闭'
-      detail.textContent = '未监听 Web 服务'
+      detail.textContent = ''
     } else if (status.mux_connected && status.host_connected) {
       dot.classList.add('connected')
-      label.textContent = 'DSH Web · 监听中'
-      detail.textContent = `${status.running} 运行中 · ${status.session_count} 个会话`
+      label.textContent = 'DSH Web · 已连接'
+      detail.textContent = `${status.running} 运行 / ${status.session_count} 会话`
     } else if (status.last_error) {
       dot.classList.add('error')
       label.textContent = 'DSH Web · 重连中'
+      detail.classList.add('error')
       detail.textContent = status.last_error
     } else {
       label.textContent = 'DSH Web · 连接中'
-      detail.textContent = status.address || '等待 DSH 事件流'
+      detail.textContent = status.address || ''
     }
   } catch {
     // 窗口关闭过程中轮询失败，无需覆盖最后一次可用状态。
@@ -184,21 +205,23 @@ async function pair(mode) {
   const feedback = byId('oc-feedback')
   const buttons = ['oc-pair', 'oc-forget', 'oc-connect'].map(byId)
   buttons.forEach(button => { button.disabled = true })
-  feedback.className = ''
+  feedback.className = 'feedback'
   feedback.textContent = '正在处理…'
   try {
     if (mode === 'forget') {
       await invoke('disconnect_opencode')
-      feedback.textContent = '已断开连接，已移除本机配对凭据'
+      feedback.textContent = '已断开'
     } else {
       if (mode === 'link' && !link.value.trim()) throw new Error('请输入配对链接')
       const count = await invoke('pair_opencode', { link: mode === 'link' ? link.value.trim() : null })
-      feedback.textContent = `配对成功，已验证事件流和 ${count} 个会话`
+      feedback.textContent = `配对成功 · ${count} 个会话`
+      byId('oc-link-row').hidden = true
+      byId('oc-manual').setAttribute('aria-expanded', 'false')
     }
-    feedback.className = 'success'
+    feedback.className = 'feedback success'
     await pollStatus()
   } catch (error) {
-    feedback.className = 'error'
+    feedback.className = 'feedback error'
     feedback.textContent = String(error)
   } finally {
     link.value = ''
@@ -210,6 +233,7 @@ async function save() {
   const button = byId('save-button')
   const state = byId('save-state')
   button.disabled = true
+  state.className = ''
   state.textContent = '正在保存…'
   const eventMappings = {}
   document.querySelectorAll('[data-mapping]').forEach(select => {
@@ -241,9 +265,10 @@ async function save() {
     settings.pets.forEach(pet => {
       pet.session_id = petSessions.find(item => item.pet_id === pet.pet_id)?.session_id || null
     })
-    state.textContent = '已保存并应用'
-    setTimeout(() => { state.textContent = '' }, 2400)
+    state.textContent = '已保存'
+    setTimeout(() => { if (state.textContent === '已保存') state.textContent = '' }, 2400)
   } catch (error) {
+    state.className = 'error'
     state.textContent = String(error)
   } finally {
     button.disabled = false
@@ -279,4 +304,7 @@ async function init() {
 }
 
 window.addEventListener('beforeunload', () => clearInterval(statusTimer))
-init().catch(error => { byId('save-state').textContent = String(error) })
+init().catch(error => {
+  byId('save-state').className = 'error'
+  byId('save-state').textContent = String(error)
+})
