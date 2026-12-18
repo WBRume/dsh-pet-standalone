@@ -1,6 +1,6 @@
 [package]
 name = "dsh-pet"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 description = "dsh-pet 独立桌宠（Tauri 外壳 + Windows 原生透明动画窗口）"
 

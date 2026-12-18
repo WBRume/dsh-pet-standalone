@@ -65,7 +65,7 @@ target/release/dsh-pet.exe --dsh-probe 127.0.0.1:3080 <session-id>
 
 ## 连接 OpenCode
 
-1. 启动本机 OpenCode，右键桌宠进入「设置」，在 OpenCode 区域点击「自动配对」。桌宠优先调用随 OpenCode 安装的 CLI，执行 `opencode pair`。也可以选「使用配对链接」，粘贴该命令生成的未使用本机链接。
+1. 启动本机 OpenCode，右键桌宠进入「设置」，在 OpenCode 区域点击「自动配对」。桌宠优先调用 OpenCode Desktop 自带的 CLI（`%APPDATA%\ai.opencode.desktop\cli\<版本>\opencode-cli.exe`，并兼容旧的 `%LOCALAPPDATA%\Programs\@opencode-aidesktop` 和 PATH 上的 CLI），执行 `opencode pair`。也可以选「使用配对链接」，粘贴该命令生成的未使用本机链接。
 2. 状态显示「监听中」后无需选择会话。需要固定到某一会话时，在设置的「监听范围」展开「查找指定会话」，按标题、工作目录或编号搜索并保存，每次最多展示 6 条结果。只用 OpenCode 时可以关闭 DSH Web 监听。DSH 只支持 `dsh web` 启动模式。
 3. 气泡支持单选、多选、文本、布尔值和数字，以及按前面答案显示的条件问题。含隐藏字段或外部确认步骤的表单会提示回到 OpenCode 处理。
 

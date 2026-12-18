@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr,
     time::Duration,
@@ -133,8 +133,14 @@ fn parse_link(input: &str) -> Result<(u16, String), String> {
 }
 
 fn cli() -> Option<PathBuf> {
-    // Prefer the CLI shipped with Desktop over an older global npm shim.
+    // Prefer the CLI managed by Desktop over the legacy per-user install and any
+    // older global npm shim.
     let mut paths = Vec::new();
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        paths.extend(desktop_clis(
+            &Path::new(&roaming).join("ai.opencode.desktop/cli"),
+        ));
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         paths.push(
             PathBuf::from(local).join("Programs/@opencode-aidesktop/resources/opencode-cli.exe"),
@@ -147,6 +153,39 @@ fn cli() -> Option<PathBuf> {
         }
     }
     paths.into_iter().find(|path| path.is_file())
+}
+
+/// Desktop keeps one CLI per version under
+/// `<appdata>/ai.opencode.desktop/cli/<version>-<arch>/opencode-cli.exe`.
+/// Return them newest first so an upgrade wins over a stale copy.
+fn desktop_clis(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(Vec<u64>, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .map(|entry| {
+            (
+                version_key(&entry.file_name().to_string_lossy()),
+                entry.path().join("opencode-cli.exe"),
+            )
+        })
+        .filter(|(_, exe)| exe.is_file())
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, exe)| exe).collect()
+}
+
+fn version_key(name: &str) -> Vec<u64> {
+    let mut key = Vec::new();
+    for part in name.split('-').next().unwrap_or_default().split('.') {
+        match part.parse() {
+            Ok(number) => key.push(number),
+            Err(_) => return Vec::new(),
+        }
+    }
+    key
 }
 
 fn automatic() -> Result<(u16, String), String> {
@@ -217,6 +256,25 @@ pub(super) fn redeem(link: Option<&str>) -> Result<Account, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_cli_versions_newest_first() {
+        assert!(version_key("2.5.1-x64") > version_key("2.4.9-x64"));
+        assert!(version_key("2.10.0-x64") > version_key("2.9.3-arm64"));
+        assert!(version_key("cache").is_empty());
+
+        let root = std::env::temp_dir().join(format!("dsh-pet-cli-test-{}", std::process::id()));
+        for dir in ["2.4.9-x64", "2.5.1-x64", "nightly"] {
+            let path = root.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("opencode-cli.exe"), b"").unwrap();
+        }
+        let found = desktop_clis(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found.len(), 3);
+        assert!(found[0].ends_with("2.5.1-x64/opencode-cli.exe"));
+        assert!(found[1].ends_with("2.4.9-x64/opencode-cli.exe"));
+        assert!(found[2].ends_with("nightly/opencode-cli.exe"));
+    }
     #[test]
     fn loopback_pairing_only() {
         assert_eq!(
