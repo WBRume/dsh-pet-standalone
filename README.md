@@ -151,7 +151,8 @@ target/release/bundle/nsis/dsh-pet_<version>_x64-setup.exe
 │   ├── win32.rs        # 纯 Win32 窗口（透明 + 穿透 + 渲染 + 消息循环）
 │   ├── resample.rs     # 面积采样、镜像、细节增强和透明度命中检测数据
 │   ├── app.rs          # 应用逻辑（多宠物 + 角色切换 + 菜单分发）
-│   ├── pet.rs          # 单只桌宠（状态机 + 交互 + 菜单）
+│   ├── pet.rs          # 单只桌宠（状态机 + 交互 + 菜单快照）
+│   ├── menu.rs         # 异步原生弹出菜单（不阻塞主线程动画）
 │   ├── role.rs         # 多角色目录 + 素材加载（内置/外部）
 │   ├── dsh.rs          # DSH HTTP / WebSocket 协议与事件归一化
 │   ├── opencode/       # OpenCode 官方配对、会话、事件和答复
@@ -200,6 +201,7 @@ webm 文件 → EBML 解析（Segment/Tracks/Cluster）
 ## 验证
 
 - `cargo test --all-targets`：配置迁移、DSH 地址校验与事件映射等回归测试
+- `python tools/menu_animation_check.py [exe路径]`：右键打开宠物菜单期间动画继续播放，菜单项命令正常回传执行
 - `cargo test --locked --bin dsh-pet live_opencode_roundtrip -- --ignored --nocapture` 使用已配对的真实 OpenCode 服务，在临时会话中校验表单答案和审批回执，结束时删除该会话。测试不调用模型或执行工具。
 - `cargo run --bin role_test`：验证内置角色加载与动态动画分类
 - `dsh-pet --dsh-probe ...`：连接真实 DSH mux 并确认目标会话的 `session/subscribed`

@@ -10,14 +10,14 @@ use windows_sys::Win32::{
     UI::HiDpi::GetDpiForWindow,
     UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
     UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenu, HTCLIENT,
-        HTTRANSPARENT, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_TIMER,
+        GetCursorPos, HTCLIENT, HTTRANSPARENT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_NCHITTEST, WM_TIMER,
     },
 };
 
 use crate::clip::{ClipDecoder, H, W};
 use crate::config::PetConfig;
+use crate::menu::MenuItem;
 use crate::role::RoleAssets;
 use crate::state::{self, Category};
 use crate::win32::{PetWindow, FRAME_TIMER};
@@ -681,212 +681,135 @@ impl Pet {
         }
     }
 
-    /// 右键菜单。返回选中的菜单命令（0 = 无）。由 App 统一执行。
-    pub fn on_context_menu(
-        &mut self,
-        lparam: LPARAM,
-        selected_session_id: Option<&str>,
-    ) -> usize {
-        let (sx, sy) = if lparam == 0xFFFF_FFFF {
+    /// 右键菜单弹出位置（屏幕坐标）。
+    pub fn context_menu_position(&self, lparam: LPARAM) -> (i32, i32) {
+        if lparam == -1 {
             cursor_pos()
         } else {
-            let x = (lparam & 0xFFFF) as i16 as i32;
-            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let (x, y) = client_pos(lparam);
             let (wx, wy, _, _) = self.win.get_rect();
             (wx + x, wy + y)
-        };
-
-        let h = unsafe { CreatePopupMenu() };
-
-        let sub_sessions = unsafe { CreatePopupMenu() };
-        for (index, &(scope,label)) in LISTEN_SCOPES.iter().enumerate() {
-            let checked = if scope == selected_session_id { MF_CHECKED } else { 0 };
-            unsafe { AppendMenuW(sub_sessions, MF_STRING | checked, MID_SESSION_BASE + index, wide(label)); }
         }
-        unsafe {
-            AppendMenuW(sub_sessions, MF_SEPARATOR, 0, std::ptr::null());
-            AppendMenuW(sub_sessions, MF_STRING, MID_SETTINGS, wide("查找指定会话…"));
-            AppendMenuW(h, MF_STRING | MF_POPUP, sub_sessions as usize, wide("监听范围"));
-            AppendMenuW(h, MF_SEPARATOR, 0, std::ptr::null());
-        }
+    }
+
+    /// 构造右键菜单快照。菜单线程只依赖这份数据，主线程可继续播放动画。
+    pub fn context_menu_items(&self, selected_session_id: Option<&str>) -> Vec<MenuItem> {
+        let mut items = Vec::new();
+
+        let mut scopes: Vec<MenuItem> = LISTEN_SCOPES
+            .iter()
+            .enumerate()
+            .map(|(index, &(scope, label))| {
+                MenuItem::checked(
+                    MID_SESSION_BASE + index,
+                    label,
+                    scope == selected_session_id,
+                )
+            })
+            .collect();
+        scopes.push(MenuItem::separator());
+        scopes.push(MenuItem::command(MID_SETTINGS, "查找指定会话…"));
+        items.push(MenuItem::submenu("监听范围", scopes));
+        items.push(MenuItem::separator());
 
         // 动画·待机（多视频二级菜单）
         if !self.cats.idles.is_empty() {
-            let sub_idle = unsafe { CreatePopupMenu() };
-            for (i, name) in self.cats.idles.iter().enumerate() {
-                unsafe { AppendMenuW(sub_idle, MF_STRING, MID_IDLE_BASE + i, wide(name)) };
-            }
-            unsafe {
-                AppendMenuW(
-                    h,
-                    MF_STRING | MF_POPUP,
-                    sub_idle as usize,
-                    wide("动画 · 待机"),
-                )
-            };
+            let sub = self
+                .cats
+                .idles
+                .iter()
+                .enumerate()
+                .map(|(i, name)| MenuItem::command(MID_IDLE_BASE + i, name.as_str()))
+                .collect();
+            items.push(MenuItem::submenu("动画 · 待机", sub));
         }
         // 动画·转向（多视频二级菜单）
         if !self.cats.turns.is_empty() {
-            let sub_turn = unsafe { CreatePopupMenu() };
-            for (i, name) in self.cats.turns.iter().enumerate() {
-                unsafe { AppendMenuW(sub_turn, MF_STRING, MID_TURN_BASE + i, wide(name)) };
-            }
-            unsafe {
-                AppendMenuW(
-                    h,
-                    MF_STRING | MF_POPUP,
-                    sub_turn as usize,
-                    wide("动画 · 转向"),
-                )
-            };
+            let sub = self
+                .cats
+                .turns
+                .iter()
+                .enumerate()
+                .map(|(i, name)| MenuItem::command(MID_TURN_BASE + i, name.as_str()))
+                .collect();
+            items.push(MenuItem::submenu("动画 · 转向", sub));
         }
         // 动画·移动
         if !self.cats.moves.is_empty() {
-            let sub_move = unsafe { CreatePopupMenu() };
-            for (i, name) in self.cats.moves.iter().enumerate() {
-                unsafe { AppendMenuW(sub_move, MF_STRING, MID_MOVE_BASE + i, wide(name)) };
-            }
-            unsafe {
-                AppendMenuW(
-                    h,
-                    MF_STRING | MF_POPUP,
-                    sub_move as usize,
-                    wide("动画 · 移动"),
-                )
-            };
+            let sub = self
+                .cats
+                .moves
+                .iter()
+                .enumerate()
+                .map(|(i, name)| MenuItem::command(MID_MOVE_BASE + i, name.as_str()))
+                .collect();
+            items.push(MenuItem::submenu("动画 · 移动", sub));
         }
         // 动画·点击回应
         if !self.cats.clicks.is_empty() {
-            let sub_click = unsafe { CreatePopupMenu() };
-            for (i, name) in self.cats.clicks.iter().enumerate() {
-                unsafe { AppendMenuW(sub_click, MF_STRING, MID_CLICK_BASE + i, wide(name)) };
-            }
-            unsafe {
-                AppendMenuW(
-                    h,
-                    MF_STRING | MF_POPUP,
-                    sub_click as usize,
-                    wide("动画 · 点击回应"),
-                )
-            };
+            let sub = self
+                .cats
+                .clicks
+                .iter()
+                .enumerate()
+                .map(|(i, name)| MenuItem::command(MID_CLICK_BASE + i, name.as_str()))
+                .collect();
+            items.push(MenuItem::submenu("动画 · 点击回应", sub));
         }
         // 动画·随机动作
         if !self.cats.acts.is_empty() {
-            let sub_acts = unsafe { CreatePopupMenu() };
-            for (i, name) in self.cats.acts.iter().enumerate() {
-                unsafe { AppendMenuW(sub_acts, MF_STRING, MID_ACT_BASE + i, wide(name)) };
-            }
-            unsafe {
-                AppendMenuW(
-                    h,
-                    MF_STRING | MF_POPUP,
-                    sub_acts as usize,
-                    wide("动画 · 随机动作"),
-                )
-            };
+            let sub = self
+                .cats
+                .acts
+                .iter()
+                .enumerate()
+                .map(|(i, name)| MenuItem::command(MID_ACT_BASE + i, name.as_str()))
+                .collect();
+            items.push(MenuItem::submenu("动画 · 随机动作", sub));
         }
 
         // 切换角色（多角色时显示）
         let chars = crate::role::list_characters();
         if chars.len() > 1 {
-            let sub_role = unsafe { CreatePopupMenu() };
-            for (i, cid) in chars.iter().enumerate() {
-                let checked = self.role_id == *cid;
-                unsafe {
-                    AppendMenuW(
-                        sub_role,
-                        if checked {
-                            MF_STRING | MF_CHECKED
-                        } else {
-                            MF_STRING
-                        },
-                        MID_ROLE_BASE + i,
-                        wide(cid),
-                    )
-                };
-            }
-            unsafe {
-                AppendMenuW(h, MF_STRING | MF_POPUP, sub_role as usize, wide("切换角色"))
-            };
+            let sub = chars
+                .iter()
+                .enumerate()
+                .map(|(i, cid)| {
+                    MenuItem::checked(MID_ROLE_BASE + i, cid.as_str(), self.role_id == *cid)
+                })
+                .collect();
+            items.push(MenuItem::submenu("切换角色", sub));
         }
 
-        unsafe { AppendMenuW(h, MF_SEPARATOR, 0, std::ptr::null()) };
-        unsafe { AppendMenuW(h, MF_STRING, MID_CORNER, wide("回到右下角")) };
-        unsafe {
-            AppendMenuW(
-                h,
-                if self.win_topmost {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                MID_ONTOP,
-                wide("窗口置顶"),
-            )
-        };
-        unsafe {
-            AppendMenuW(
-                h,
-                if self.no_move {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                MID_NOMOVE,
-                wide("不移动"),
-            )
-        };
-        let auto = crate::autostart::is_enabled();
-        unsafe {
-            AppendMenuW(
-                h,
-                if auto {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                MID_AUTOSTART,
-                wide("开机自启"),
-            )
-        };
-        unsafe { AppendMenuW(h, MF_STRING, MID_SETTINGS, wide("设置…")) };
-        let sub_scale = unsafe { CreatePopupMenu() };
-        for (i, s) in state::SCALE_STEPS.iter().enumerate() {
-            // 百分比相对 640×360 逻辑画布，物理像素随 DPI 变化。
-            let pct = (s * 100.0).round() as i32;
-            let checked = (self.scale - s).abs() < 0.02;
-            unsafe {
-                AppendMenuW(
-                    sub_scale,
-                    if checked {
-                        MF_STRING | MF_CHECKED
-                    } else {
-                        MF_STRING
-                    },
+        items.push(MenuItem::separator());
+        items.push(MenuItem::command(MID_CORNER, "回到右下角"));
+        items.push(MenuItem::checked(MID_ONTOP, "窗口置顶", self.win_topmost));
+        items.push(MenuItem::checked(MID_NOMOVE, "不移动", self.no_move));
+        items.push(MenuItem::checked(
+            MID_AUTOSTART,
+            "开机自启",
+            crate::autostart::is_enabled(),
+        ));
+        items.push(MenuItem::command(MID_SETTINGS, "设置…"));
+
+        let scales = state::SCALE_STEPS
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                // 百分比相对 640×360 逻辑画布，物理像素随 DPI 变化。
+                let pct = (s * 100.0).round() as i32;
+                MenuItem::checked(
                     MID_SCALE_BASE + i,
-                    wide(&format!("{}%", pct)),
+                    format!("{}%", pct),
+                    (self.scale - s).abs() < 0.02,
                 )
-            };
-        }
-        unsafe { AppendMenuW(h, MF_STRING | MF_POPUP, sub_scale as usize, wide("大小")) };
-        unsafe { AppendMenuW(h, MF_SEPARATOR, 0, std::ptr::null()) };
-        unsafe { AppendMenuW(h, MF_STRING, MID_SPAWN, wide("生成新桌宠")) };
-        unsafe { AppendMenuW(h, MF_STRING, MID_QUIT_PET, wide("删除此桌宠")) };
-
-        let cmd = unsafe {
-            TrackPopupMenu(
-                h,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                sx,
-                sy,
-                0,
-                self.win.hwnd,
-                std::ptr::null(),
-            )
-        };
-        unsafe { DestroyMenu(h) };
-
-        cmd as usize
+            })
+            .collect();
+        items.push(MenuItem::submenu("大小", scales));
+        items.push(MenuItem::separator());
+        items.push(MenuItem::command(MID_SPAWN, "生成新桌宠"));
+        items.push(MenuItem::command(MID_QUIT_PET, "删除此桌宠"));
+        items
     }
 
     /// 执行宠物自身的命令（动画/位置/大小/置顶/不移动）。全局命令（角色切换/生成/删除）由 App 处理。
@@ -950,14 +873,6 @@ fn cursor_pos() -> (i32, i32) {
     } else {
         (i32::MIN, i32::MIN)
     }
-}
-
-fn wide(s: &str) -> *const u16 {
-    let mut v: Vec<u16> = s.encode_utf16().collect();
-    v.push(0);
-    let ptr = v.as_ptr();
-    std::mem::forget(v);
-    ptr
 }
 
 #[cfg(test)]

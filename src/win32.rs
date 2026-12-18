@@ -39,7 +39,9 @@ static mut CB: *mut c_void = std::ptr::null_mut();
 // event in that nested loop must never borrow the App or build the same window.
 thread_local! {
     static DISPATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static DEFERRED_WAKE: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    // 嵌套消息循环（如托盘菜单）期间回收的异步消息：不能重入 App，先排队，外层返回后重新投递。
+    static DEFERRED: std::cell::RefCell<Vec<(HWND, u32, WPARAM, LPARAM)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -51,20 +53,21 @@ unsafe extern "system" fn wnd_proc(
     let raw = CB as *mut &mut dyn WindowCallback;
     if !raw.is_null() {
         if DISPATCHING.replace(true) {
-            if msg == crate::runtime::WM_DSH_EVENT {
-                DEFERRED_WAKE.set(hwnd);
+            if msg == crate::runtime::WM_DSH_EVENT || msg == crate::menu::WM_MENU_COMMAND {
+                DEFERRED.with(|queue| queue.borrow_mut().push((hwnd, msg, wparam, lparam)));
                 return 0;
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         let result = (&mut *raw).on_wnd_message(hwnd, msg, wparam, lparam);
         DISPATCHING.set(false);
-        let wake = DEFERRED_WAKE.replace(std::ptr::null_mut());
-        if !wake.is_null() {
-            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-                wake, crate::runtime::WM_DSH_EVENT, 0, 0,
-            );
-        }
+        DEFERRED.with(|queue| {
+            for (hwnd, msg, wparam, lparam) in queue.borrow_mut().drain(..) {
+                let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    hwnd, msg, wparam, lparam,
+                );
+            }
+        });
         if let Some(r) = result {
             return r;
         }

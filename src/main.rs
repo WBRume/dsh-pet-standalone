@@ -9,6 +9,7 @@ mod clip;
 mod config;
 mod dsh;
 mod dshauth;
+mod menu;
 mod monitor;
 mod opencode;
 mod pet;

@@ -14,6 +14,7 @@ use windows_sys::Win32::{
 
 use crate::config::{Config, PetConfig};
 use crate::dsh::{DshAction, SessionSummary};
+use crate::menu::{self, WM_MENU_COMMAND};
 use crate::opencode::{Event as OcEvent, PREFIX};
 use crate::pet::{self, Pet};
 use crate::role::{self, RoleAssets};
@@ -213,6 +214,20 @@ impl App {
         for pet in &mut self.pets {
             pet.toggle_visible();
         }
+    }
+
+    /// 处理异步弹出菜单回传的命令（菜单线程只负责选中项，状态变更都在主线程）。
+    fn handle_menu_command(&mut self, hwnd: HWND, cmd: usize) {
+        if cmd == 0 {
+            return;
+        }
+        if (pet::MID_SESSION_BASE..pet::MID_SESSION_BASE + pet::LISTEN_SCOPES.len()).contains(&cmd) {
+            if let Some(index) = self.pets.iter().position(|item| item.win.hwnd == hwnd) {
+                self.bind_pet_session(index, cmd - pet::MID_SESSION_BASE);
+            }
+            return;
+        }
+        self.handle_pet_command(hwnd, cmd);
     }
 
     /// 处理宠物菜单命令（全局命令 + 宠物命令）。
@@ -550,16 +565,15 @@ impl WindowCallback for App {
                         .pets
                         .get(index)
                         .and_then(|config| config.session_id.clone());
-                    let cmd =
-                        self.pets[index].on_context_menu(lparam, selected_session_id.as_deref());
-                    if (pet::MID_SESSION_BASE..pet::MID_SESSION_BASE + pet::LISTEN_SCOPES.len())
-                        .contains(&cmd)
-                    {
-                        self.bind_pet_session(index, cmd - pet::MID_SESSION_BASE);
-                    } else if cmd != 0 {
-                        self.handle_pet_command(hwnd, cmd);
-                    }
+                    let items = self.pets[index]
+                        .context_menu_items(selected_session_id.as_deref());
+                    let (x, y) = self.pets[index].context_menu_position(lparam);
+                    menu::show_async(hwnd, x, y, items);
                 }
+                Some(0)
+            }
+            WM_MENU_COMMAND => {
+                self.handle_menu_command(hwnd, wparam as usize);
                 Some(0)
             }
             WM_LBUTTONUP => {

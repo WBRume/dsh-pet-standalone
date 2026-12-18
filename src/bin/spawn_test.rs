@@ -17,6 +17,8 @@ mod config;
 mod dsh;
 #[path = "../dshauth.rs"]
 mod dshauth;
+#[path = "../menu.rs"]
+mod menu;
 #[path = "../monitor.rs"]
 mod monitor;
 #[path = "../opencode/mod.rs"]
