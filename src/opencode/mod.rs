@@ -14,6 +14,7 @@ const TYPES: &[&str] = &[
     "session.execution.succeeded",
     "session.execution.failed",
     "session.execution.interrupted",
+    "session.inbox.enqueued",
     "permission.asked",
     "permission.replied",
     "form.created",
@@ -90,30 +91,41 @@ fn stream(account: &auth::Account) -> Result<impl BufRead + Send + 'static, Stri
 // Bound a single SSE record. Skip comments and keepalives, join multi-line data.
 fn next_event(input: &mut impl BufRead) -> Result<Value, String> {
     const LIMIT: usize = 1024 * 1024;
-    let mut data = String::new();
-    let mut line = String::new();
+    let mut data = Vec::new();
+    let mut line = Vec::new();
+    let mut oversized = false;
     loop {
         line.clear();
         let n = (&mut *input)
             .take(LIMIT as u64)
-            .read_line(&mut line)
+            .read_until(b'\n', &mut line)
             .map_err(|_| "OpenCode 事件连接中断")?;
         if n == 0 {
             return Err("OpenCode 事件连接已关闭".into());
         }
-        if n >= LIMIT || data.len() + n > LIMIT {
-            return Err("OpenCode 事件超出大小限制".into());
-        }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            if data.is_empty() {
-                continue;
+        if line == b"\n" || line == b"\r\n" {
+            if !data.is_empty() {
+                return serde_json::from_slice(&data).map_err(|_| "无法识别 OpenCode 事件".into());
             }
-            return serde_json::from_str(&data).map_err(|_| "无法识别 OpenCode 事件".into());
+            oversized = false;
+            continue;
         }
-        if let Some(part) = line.strip_prefix("data:") {
-            data.push_str(part.trim_start());
-            data.push('\n');
+        // Inbox events can contain user attachments. Drain oversized records without disconnecting.
+        if n >= LIMIT && !line.ends_with(b"\n") {
+            input
+                .skip_until(b'\n')
+                .map_err(|_| "OpenCode 事件连接中断")?;
+        }
+        if n >= LIMIT || data.len() + n > LIMIT {
+            oversized = true;
+            data.clear();
+        }
+        if oversized {
+            continue;
+        }
+        if let Some(part) = line.strip_prefix(b"data:") {
+            data.extend_from_slice(part.trim_ascii());
+            data.push(b'\n');
         }
     }
 }

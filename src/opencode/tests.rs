@@ -19,6 +19,93 @@ fn sse_and_namespaces() {
         events::translate(&json!({"type":"session.idle","data":{"sessionID":"ses_x"}})).is_none()
     );
 }
+
+#[test]
+fn foreground_tools_do_not_notify_during_a_turn() {
+    for (id, kind) in [
+        ("sh_one", "shell"),
+        ("sh_two", "shell"),
+        ("cm_one", "codemode"),
+    ] {
+        let update = json!({
+            "type": "experimental.job.updated",
+            "data": {"info": {"sessionID": "ses_x", "id": id, "kind": kind, "status": "completed"}}
+        });
+        assert!(events::translate(&update).is_none(), "{kind} {id}");
+    }
+
+    let finished = json!({
+        "type": "session.execution.succeeded",
+        "data": {"sessionID": "ses_x"}
+    });
+    assert!(matches!(
+        events::translate(&finished),
+        Some(Event::Action(action)) if action.event_key == "task_completed" && action.job_id.is_none()
+    ));
+}
+
+#[test]
+fn completed_background_tools_notify_from_the_session_inbox() {
+    let mut notice = json!({
+        "type": "session.inbox.enqueued",
+        "data": {
+            "sessionID": "ses_x",
+            "item": {
+                "type": "synthetic",
+                "delivery": "steer",
+                "payload": {"text": "Command finished.", "metadata": {"state": "completed"}}
+            }
+        }
+    });
+
+    for (source, id) in [("shell", "sh_one"), ("codemode", "cm_one")] {
+        notice["data"]["item"]["payload"]["metadata"]["source"] = json!(source);
+        notice["data"]["item"]["payload"]["metadata"]["jobID"] = json!(id);
+        assert!(matches!(
+            events::translate(&notice),
+            Some(Event::Action(action))
+                if action.event_key == "background_job_completed"
+                    && action.session_id == "oc:ses_x"
+                    && action.job_id.as_deref() == Some(id)
+        ));
+    }
+
+    notice["data"]["item"]["payload"]["metadata"]["state"] = json!("cancelled");
+    assert!(events::translate(&notice).is_none());
+
+    // A command entered by the user carries shell metadata without a background job ID.
+    notice["data"]["item"]["payload"]["metadata"] =
+        json!({"source": "shell", "state": "completed"});
+    assert!(events::translate(&notice).is_none());
+}
+
+#[test]
+fn other_background_jobs_still_notify_on_completion() {
+    for kind in ["subagent", "image", "video"] {
+        let update = json!({
+            "type": "experimental.job.updated",
+            "data": {"info": {"sessionID": "ses_x", "id": "job_x", "kind": kind, "status": "completed"}}
+        });
+        assert!(matches!(
+            events::translate(&update),
+            Some(Event::Action(action))
+                if action.event_key == "background_job_completed"
+                    && action.job_id.as_deref() == Some("job_x")
+        ));
+    }
+}
+
+#[test]
+fn oversized_inbox_record_leaves_the_stream_readable() {
+    let attachment = json!({
+        "type": "session.inbox.enqueued",
+        "data": {"item": {"type": "user", "payload": {"files": [{"data": "A".repeat(1024 * 1024)}]}}}
+    });
+    let finished = json!({"type": "session.execution.succeeded", "data": {"sessionID": "ses_x"}});
+    let input = format!("data: {attachment}\r\n\r\ndata: {finished}\r\n\r\n");
+    assert_eq!(next_event(&mut input.as_bytes()).unwrap(), finished);
+}
+
 #[test]
 fn session_api_uses_data_and_cursor() {
     let rows=parse_sessions(&json!({"data":[{"id":"ses_test","time":{"busy":42,"idle":1},"location":{"directory":"G:/tmp"}}],"cursor":{}})).unwrap();

@@ -54,6 +54,7 @@ pub(super) fn translate(v: &Value) -> Option<Event> {
     let mut approval = None;
     let mut rpc_id = None;
     let mut job_id = None;
+    let background_completed = ("background_job_completed", "后台任务完成", "后台任务已完成");
     let (event_key, title, body) = match kind {
         "session.execution.started" => ("task_started", "任务开始", ""),
         "session.execution.succeeded" => ("task_completed", "任务完成", ""),
@@ -108,9 +109,31 @@ pub(super) fn translate(v: &Value) -> Option<Event> {
         }
         "permission.replied" => return Some(Event::Resolved(request("permission", "requestID")?)),
         "form.cancelled" | "form.replied" => return Some(Event::Resolved(request("form", "id")?)),
-        "experimental.job.updated" if item["status"] == "completed" => {
+        "experimental.job.updated"
+            if item["status"] == "completed"
+                && matches!(item["kind"].as_str(), Some("subagent" | "image" | "video")) =>
+        {
             job_id = Some(item["id"].as_str()?.to_owned());
-            ("background_job_completed", "后台任务完成", "后台任务已完成")
+            background_completed
+        }
+        // Shell and Code Mode emit job updates for foreground runs, too. Their background
+        // completion is confirmed when OpenCode enqueues the result for the owning session.
+        "session.inbox.enqueued" => {
+            let entry = &item["item"];
+            let metadata = &entry["payload"]["metadata"];
+            if entry["type"] != "synthetic"
+                || metadata["state"] != "completed"
+                || !matches!(metadata["source"].as_str(), Some("shell" | "codemode"))
+            {
+                return None;
+            }
+            job_id = Some(
+                metadata["jobID"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())?
+                    .to_owned(),
+            );
+            background_completed
         }
         _ => return None,
     };
